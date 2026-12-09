@@ -1,0 +1,405 @@
+use super::{CodecBackend, VideoDecoder, VideoEncoder};
+use anyhow::{Context, Result};
+use image::RgbaImage;
+use serde_json::Value;
+use std::{
+    collections::HashMap,
+    io::{Read, Write},
+    path::Path,
+    process::{Child, ChildStdin, ChildStdout, Command, Stdio},
+    sync::Arc,
+};
+pub fn ffmpeg() -> Command {
+    let mut c = Command::new("ffmpeg");
+    c.args(["-hide_banner", "-nostdin"]);
+    c
+}
+pub fn checked(output: std::process::Output) -> Result<std::process::Output> {
+    anyhow::ensure!(
+        output.status.success(),
+        "FFmpeg failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    Ok(output)
+}
+pub fn probe_file(path: &Path) -> Result<Value> {
+    let o = Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-show_format",
+            "-show_streams",
+            "-of",
+            "json",
+        ])
+        .arg(path)
+        .output()
+        .context("Run ffprobe (install FFmpeg and add it to PATH)")?;
+    anyhow::ensure!(
+        o.status.success(),
+        "ffprobe failed: {}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    Ok(serde_json::from_slice(&o.stdout)?)
+}
+pub fn fps(s: &str) -> f64 {
+    let (a, b) = s.split_once('/').unwrap_or((s, "1"));
+    let v = a.parse::<f64>().unwrap_or(0.0) / b.parse::<f64>().unwrap_or(1.0);
+    if v.is_finite() && v > 0.0 { v } else { 30.0 }
+}
+fn fingerprint(path: &Path) -> Result<String> {
+    let m = std::fs::metadata(path)?;
+    Ok(format!(
+        "{}:{}:{}",
+        path.display(),
+        m.len(),
+        m.modified()?
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_nanos()
+    ))
+}
+struct Worker {
+    child: Child,
+    stdout: ChildStdout,
+    next: u64,
+    width: u32,
+    height: u32,
+}
+impl Drop for Worker {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+struct Cached {
+    image: Arc<RgbaImage>,
+    used: u64,
+}
+#[derive(Default)]
+pub struct FfmpegBackend {
+    workers: HashMap<String, Worker>,
+    frames: HashMap<String, Cached>,
+    probes: HashMap<String, Value>,
+    tick: u64,
+    pub cache_hits: u64,
+    pub decoded_frames: u64,
+}
+impl FfmpegBackend {
+    pub fn new() -> Self {
+        Self::default()
+    }
+    pub fn available_encoders() -> Result<Vec<String>> {
+        let list = checked(ffmpeg().args(["-v", "error", "-encoders"]).output()?)?;
+        let text = String::from_utf8_lossy(&list.stdout);
+        let mut found = vec![];
+        for name in ["h264_nvenc", "h264_videotoolbox", "libx264"] {
+            if text.contains(name) {
+                let o = ffmpeg()
+                    .args([
+                        "-v",
+                        "error",
+                        "-f",
+                        "lavfi",
+                        "-i",
+                        "color=s=64x64:r=30:d=0.04",
+                        "-frames:v",
+                        "1",
+                        "-c:v",
+                        name,
+                        "-threads",
+                        "1",
+                        "-f",
+                        "null",
+                        "-",
+                    ])
+                    .output()?;
+                if o.status.success() {
+                    found.push(name.to_owned());
+                }
+            }
+        }
+        anyhow::ensure!(
+            !found.is_empty(),
+            "No usable H.264 encoder; install FFmpeg with libx264"
+        );
+        Ok(found)
+    }
+}
+impl VideoDecoder for FfmpegBackend {
+    fn decode_frame(
+        &mut self,
+        path: &Path,
+        ms: u64,
+        max_size: (u32, u32),
+    ) -> Result<Arc<RgbaImage>> {
+        anyhow::ensure!(
+            max_size.0 > 0 && max_size.1 > 0,
+            "Invalid decode dimensions"
+        );
+        let fp = fingerprint(path)?;
+        let probe = self.probe(path)?;
+        let stream = probe["streams"]
+            .as_array()
+            .and_then(|s| s.iter().find(|s| s["codec_type"] == "video"))
+            .context("Asset has no video stream")?;
+        let sw = stream["width"].as_u64().context("Missing video width")? as u32;
+        let sh = stream["height"].as_u64().context("Missing video height")? as u32;
+        let rate = fps(stream["avg_frame_rate"].as_str().unwrap_or("30/1"));
+        let index = (ms as f64 * rate / 1000.0 + 1e-6).floor() as u64;
+        let fit = (max_size.0 as f64 / sw as f64)
+            .min(max_size.1 as f64 / sh as f64)
+            .min(1.0);
+        let w = (sw as f64 * fit).round().max(1.0) as u32;
+        let h = (sh as f64 * fit).round().max(1.0) as u32;
+        let worker_key = format!("{fp}:{w}x{h}");
+        let key = format!("{worker_key}:{index}");
+        self.tick += 1;
+        if let Some(c) = self.frames.get_mut(&key) {
+            c.used = self.tick;
+            self.cache_hits += 1;
+            return Ok(c.image.clone());
+        }
+        let restart = self
+            .workers
+            .get(&worker_key)
+            .is_none_or(|s| index < s.next || index - s.next > rate.ceil() as u64);
+        if restart {
+            self.workers.remove(&worker_key);
+            if self.workers.len() >= 8 {
+                let k = self.workers.keys().next().unwrap().clone();
+                self.workers.remove(&k);
+            }
+            let mut child = ffmpeg()
+                .args([
+                    "-v",
+                    "error",
+                    "-threads",
+                    "1",
+                    "-ss",
+                    &format!("{:.9}", index as f64 / rate),
+                    "-i",
+                ])
+                .arg(path)
+                .args([
+                    "-an",
+                    "-sn",
+                    "-vf",
+                    &format!("scale={w}:{h}"),
+                    "-fps_mode",
+                    "passthrough",
+                    "-pix_fmt",
+                    "rgba",
+                    "-threads",
+                    "1",
+                    "-f",
+                    "rawvideo",
+                    "pipe:1",
+                ])
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .context("Start persistent FFmpeg decoder")?;
+            let stdout = child.stdout.take().unwrap();
+            self.workers.insert(
+                worker_key.clone(),
+                Worker {
+                    child,
+                    stdout,
+                    next: index,
+                    width: w,
+                    height: h,
+                },
+            );
+        }
+        let worker = self.workers.get_mut(&worker_key).unwrap();
+        let mut raw = vec![0; worker.width as usize * worker.height as usize * 4];
+        while worker.next <= index {
+            worker.stdout.read_exact(&mut raw).with_context(|| {
+                format!(
+                    "Decode {} at {}ms (source may be shorter than the trim)",
+                    path.display(),
+                    ms
+                )
+            })?;
+            worker.next += 1;
+            self.decoded_frames += 1;
+        }
+        let image = Arc::new(RgbaImage::from_raw(w, h, raw).unwrap());
+        while self.frames.values().map(|v| v.image.len()).sum::<usize>() + image.len()
+            > 96 * 1024 * 1024
+            && !self.frames.is_empty()
+        {
+            let k = self
+                .frames
+                .iter()
+                .min_by_key(|(_, v)| v.used)
+                .unwrap()
+                .0
+                .clone();
+            self.frames.remove(&k);
+        }
+        self.frames.insert(
+            key,
+            Cached {
+                image: image.clone(),
+                used: self.tick,
+            },
+        );
+        Ok(image)
+    }
+}
+impl CodecBackend for FfmpegBackend {
+    fn probe(&mut self, path: &Path) -> Result<Value> {
+        let key = fingerprint(path)?;
+        if let Some(v) = self.probes.get(&key) {
+            return Ok(v.clone());
+        }
+        let v = probe_file(path)?;
+        if self.probes.len() > 128 {
+            self.probes.clear();
+        }
+        self.probes.insert(key, v.clone());
+        Ok(v)
+    }
+    fn decode_audio(&mut self, path: &Path) -> Result<Vec<f32>> {
+        let p = self.probe(path)?;
+        if !p["streams"]
+            .as_array()
+            .is_some_and(|s| s.iter().any(|s| s["codec_type"] == "audio"))
+        {
+            return Ok(vec![]);
+        }
+        let o = checked(
+            ffmpeg()
+                .args(["-v", "error", "-threads", "1", "-i"])
+                .arg(path)
+                .args([
+                    "-vn",
+                    "-ac",
+                    "2",
+                    "-ar",
+                    "48000",
+                    "-c:a",
+                    "pcm_f32le",
+                    "-f",
+                    "f32le",
+                    "pipe:1",
+                ])
+                .output()?,
+        )?;
+        Ok(o.stdout
+            .chunks_exact(4)
+            .map(|c| f32::from_le_bytes(c.try_into().unwrap()))
+            .collect())
+    }
+}
+pub struct FfmpegEncoder {
+    child: Child,
+    input: Option<ChildStdin>,
+    width: u32,
+    height: u32,
+    finished: bool,
+    stderr: Option<std::thread::JoinHandle<Vec<u8>>>,
+}
+impl FfmpegEncoder {
+    pub fn new(path: &Path, width: u32, height: u32, fps: u32, encoder: &str) -> Result<Self> {
+        anyhow::ensure!(
+            width % 2 == 0 && height % 2 == 0,
+            "H.264 exports require even canvas dimensions"
+        );
+        let mut c = ffmpeg();
+        c.args([
+            "-y",
+            "-v",
+            "error",
+            "-f",
+            "rawvideo",
+            "-pixel_format",
+            "rgba",
+            "-video_size",
+            &format!("{width}x{height}"),
+            "-framerate",
+            &fps.to_string(),
+            "-i",
+            "pipe:0",
+            "-an",
+            "-c:v",
+            encoder,
+            "-pix_fmt",
+            "yuv420p",
+            "-g",
+            &(fps * 2).to_string(),
+            "-bf",
+            "0",
+            "-threads",
+            "2",
+        ]);
+        if encoder == "libx264" {
+            c.args(["-preset", "veryfast", "-crf", "18", "-sc_threshold", "0"]);
+        } else if encoder == "h264_nvenc" {
+            c.args(["-preset", "p4", "-cq", "20"]);
+        }
+        let mut child = c
+            .arg(path)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        let input = child.stdin.take();
+        let mut stderr = child.stderr.take().unwrap();
+        let stderr = Some(std::thread::spawn(move || {
+            let mut b = vec![];
+            let _ = stderr.read_to_end(&mut b);
+            b
+        }));
+        Ok(Self {
+            child,
+            input,
+            width,
+            height,
+            finished: false,
+            stderr,
+        })
+    }
+}
+impl VideoEncoder for FfmpegEncoder {
+    fn write_frame(&mut self, rgba: &RgbaImage) -> Result<()> {
+        anyhow::ensure!(
+            rgba.dimensions() == (self.width, self.height),
+            "Encoder frame dimensions changed"
+        );
+        self.input
+            .as_mut()
+            .context("Encoder is closed")?
+            .write_all(rgba.as_raw())?;
+        Ok(())
+    }
+    fn finish(&mut self) -> Result<()> {
+        self.input.take();
+        let status = self.child.wait()?;
+        self.finished = true;
+        let stderr = self
+            .stderr
+            .take()
+            .and_then(|s| s.join().ok())
+            .unwrap_or_default();
+        anyhow::ensure!(
+            status.success(),
+            "Encoder failed: {}",
+            String::from_utf8_lossy(&stderr)
+        );
+        Ok(())
+    }
+}
+impl Drop for FfmpegEncoder {
+    fn drop(&mut self) {
+        self.input.take();
+        if !self.finished {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+        if let Some(t) = self.stderr.take() {
+            let _ = t.join();
+        }
+    }
+}

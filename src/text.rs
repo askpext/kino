@@ -45,6 +45,16 @@ impl TextRenderer {
         captions: &[ActiveCaption],
         hud: Option<(u64, u32)>,
     ) -> anyhow::Result<RgbaImage> {
+        self.rasterize_with_guides(width, height, captions, hud, true)
+    }
+    pub fn rasterize_with_guides(
+        &mut self,
+        width: u32,
+        height: u32,
+        captions: &[ActiveCaption],
+        hud: Option<(u64, u32)>,
+        guides: bool,
+    ) -> anyhow::Result<RgbaImage> {
         let mut pix = tiny_skia::Pixmap::new(width, height)
             .ok_or_else(|| anyhow::anyhow!("Invalid caption surface size"))?;
         for c in captions {
@@ -132,34 +142,36 @@ impl TextRenderer {
         if let Some((ms, fps)) = hud {
             let mut paint = tiny_skia::Paint::default();
             paint.set_color_rgba8(0, 220, 170, 160);
-            for (x, y, w, h) in [
-                (
-                    width as f32 * 0.1,
-                    height as f32 * 0.1,
-                    width as f32 * 0.8,
-                    1.0,
-                ),
-                (
-                    width as f32 * 0.1,
-                    height as f32 * 0.9,
-                    width as f32 * 0.8,
-                    1.0,
-                ),
-                (
-                    width as f32 * 0.1,
-                    height as f32 * 0.1,
-                    1.0,
-                    height as f32 * 0.8,
-                ),
-                (
-                    width as f32 * 0.9,
-                    height as f32 * 0.1,
-                    1.0,
-                    height as f32 * 0.8,
-                ),
-            ] {
-                if let Some(r) = tiny_skia::Rect::from_xywh(x, y, w, h) {
-                    pix.fill_rect(r, &paint, Default::default(), None);
+            if guides {
+                for (x, y, w, h) in [
+                    (
+                        width as f32 * 0.1,
+                        height as f32 * 0.1,
+                        width as f32 * 0.8,
+                        1.0,
+                    ),
+                    (
+                        width as f32 * 0.1,
+                        height as f32 * 0.9,
+                        width as f32 * 0.8,
+                        1.0,
+                    ),
+                    (
+                        width as f32 * 0.1,
+                        height as f32 * 0.1,
+                        1.0,
+                        height as f32 * 0.8,
+                    ),
+                    (
+                        width as f32 * 0.9,
+                        height as f32 * 0.1,
+                        1.0,
+                        height as f32 * 0.8,
+                    ),
+                ] {
+                    if let Some(r) = tiny_skia::Rect::from_xywh(x, y, w, h) {
+                        pix.fill_rect(r, &paint, Default::default(), None);
+                    }
                 }
             }
             let label = format!(

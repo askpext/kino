@@ -1,0 +1,166 @@
+use crate::{
+    codec::{VideoDecoder, ffmpeg_pipe::FfmpegBackend},
+    dag,
+    gpu::{Gpu, LayerInput},
+    schema::{AssetKind, Timeline, color},
+    text::TextRenderer,
+};
+use image::RgbaImage;
+use std::{collections::HashMap, path::Path, sync::Arc};
+pub struct Engine {
+    pub gpu: Gpu,
+    pub codec: FfmpegBackend,
+    pub text: TextRenderer,
+    images: HashMap<String, Arc<RgbaImage>>,
+    pub encoders: Vec<String>,
+}
+impl Engine {
+    pub fn new(font: Option<&Path>) -> anyhow::Result<Self> {
+        Ok(Self {
+            gpu: Gpu::new()?,
+            codec: FfmpegBackend::new(),
+            text: TextRenderer::new(font)?,
+            images: HashMap::new(),
+            encoders: FfmpegBackend::available_encoders()?,
+        })
+    }
+    pub fn info(&self) -> serde_json::Value {
+        serde_json::json!({"name":"KINO","version":env!("CARGO_PKG_VERSION"),"adapterName":self.gpu.adapter_info.name,"backend":format!("{:?}",self.gpu.adapter_info.backend),"encoders":self.encoders,"cacheHits":self.codec.cache_hits,"decodedFrames":self.codec.decoded_frames})
+    }
+    pub fn frame(
+        &mut self,
+        t: &Timeline,
+        at: u64,
+        scale: f64,
+        hud: bool,
+    ) -> anyhow::Result<RgbaImage> {
+        self.frame_with_timecode(t, at, scale, hud, hud)
+    }
+    fn frame_with_timecode(
+        &mut self,
+        t: &Timeline,
+        at: u64,
+        scale: f64,
+        timecode: bool,
+        guides: bool,
+    ) -> anyhow::Result<RgbaImage> {
+        anyhow::ensure!(
+            scale.is_finite() && scale > 0.0 && scale <= 2.0,
+            "scale must be in (0, 2]"
+        );
+        let w = (t.canvas.width as f64 * scale).round().max(1.0) as u32;
+        let h = (t.canvas.height as f64 * scale).round().max(1.0) as u32;
+        anyhow::ensure!(w <= 8192 && h <= 8192, "Preview exceeds 8192 pixels");
+        let plan = dag::evaluate(t, at);
+        let mut images = vec![];
+        for l in &plan.layers {
+            let a = t
+                .assets
+                .iter()
+                .find(|a| a.id == l.asset_id)
+                .ok_or_else(|| anyhow::anyhow!("Missing asset {}", l.asset_id))?;
+            let path = t.asset_path(a);
+            let img = if a.kind == AssetKind::Image {
+                let meta = std::fs::metadata(&path)?;
+                let key = format!(
+                    "{}:{:?}:{}:{w}:{h}",
+                    path.display(),
+                    meta.modified()?,
+                    meta.len()
+                );
+                if let Some(img) = self.images.get(&key) {
+                    img.clone()
+                } else {
+                    let img = image::open(&path)?.thumbnail(w, h).to_rgba8();
+                    if self.images.values().map(|i| i.len()).sum::<usize>() + img.len()
+                        > 64 * 1024 * 1024
+                    {
+                        self.images.clear();
+                    }
+                    let img = Arc::new(img);
+                    self.images.insert(key, img.clone());
+                    img
+                }
+            } else {
+                self.codec.decode_frame(&path, l.source_time_ms, (w, h))?
+            };
+            images.push(img);
+        }
+        let overlay = self.text.rasterize_with_guides(
+            w,
+            h,
+            &plan.captions,
+            if timecode {
+                Some((at, t.canvas.fps))
+            } else {
+                None
+            },
+            guides,
+        )?;
+        let mut layers: Vec<_> = plan
+            .layers
+            .iter()
+            .zip(images.iter())
+            .map(|(l, img)| LayerInput {
+                image: img,
+                x: l.x as f32,
+                y: l.y as f32,
+                scale: l.scale as f32,
+                rotation_deg: l.rotation_deg as f32,
+                opacity: l.opacity as f32,
+                radius: (l.style.corner_radius_px * scale) as f32,
+                brightness: l.style.brightness as f32,
+                contrast: l.style.contrast as f32,
+                saturation: l.style.saturation as f32,
+            })
+            .collect();
+        if !plan.captions.is_empty() || timecode {
+            layers.push(LayerInput::plain(&overlay));
+        }
+        self.gpu.composite(
+            w,
+            h,
+            color(&t.canvas.background).unwrap_or([0, 0, 0, 255]),
+            &layers,
+        )
+    }
+    pub fn contact_sheet(
+        &mut self,
+        t: &Timeline,
+        from: u64,
+        to: u64,
+        count: u32,
+        cols: u32,
+        scale: f64,
+        hud: bool,
+    ) -> anyhow::Result<RgbaImage> {
+        anyhow::ensure!(
+            from <= to && count > 0 && count <= 256 && cols > 0 && cols <= count,
+            "Use from <= to, count 1..256, cols 1..count"
+        );
+        let rows = count.div_ceil(cols);
+        let w = (t.canvas.width as f64 * scale).round().max(1.0) as u32;
+        let h = (t.canvas.height as f64 * scale).round().max(1.0) as u32;
+        anyhow::ensure!(
+            w.checked_mul(cols).is_some_and(|v| v <= 16384)
+                && h.checked_mul(rows).is_some_and(|v| v <= 16384)
+                && w as u64 * h as u64 * rows as u64 * cols as u64 <= 64 * 1024 * 1024,
+            "Contact sheet is too large; reduce scale/count"
+        );
+        let mut sheet = RgbaImage::new(w * cols, h * rows);
+        let to = to.min(t.duration_ms().saturating_sub(1));
+        anyhow::ensure!(from <= to, "Contact sheet starts beyond the timeline");
+        for i in 0..count {
+            let at = from
+                + ((to - from) as u128 * i as u128 / count.saturating_sub(1).max(1) as u128) as u64;
+            let img = self.frame_with_timecode(t, at, scale, true, hud)?;
+            image::imageops::replace(
+                &mut sheet,
+                &img,
+                ((i % cols) * w) as i64,
+                ((i / cols) * h) as i64,
+            );
+        }
+        Ok(sheet)
+    }
+}

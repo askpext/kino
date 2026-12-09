@@ -1,5 +1,10 @@
+pub mod analyze;
+pub mod audio;
 pub mod cache;
+pub mod cli;
+pub mod codec;
 pub mod dag;
+pub mod engine;
 pub mod gpu;
 pub mod schema;
 pub mod text;
