@@ -1,0 +1,29 @@
+{
+ "$schema":"https://json-schema.org/draft/2020-12/schema",
+ "$id":"https://kino.engine/schemas/timeline.v1.schema.json",
+ "title":"KINO Timeline v1","type":"object","additionalProperties":false,
+ "required":["schemaVersion","canvas"],
+ "properties":{
+  "schemaVersion":{"const":1},
+  "canvas":{"type":"object","additionalProperties":false,"required":["width","height","fps"],"properties":{"width":{"type":"integer","minimum":1,"maximum":8192},"height":{"type":"integer","minimum":1,"maximum":8192},"fps":{"type":"integer","minimum":1,"maximum":240},"background":{"$ref":"#/$defs/color"}}},
+  "audio":{"type":"object","additionalProperties":false,"properties":{"sampleRate":{"const":48000},"targetLufs":{"type":"number","minimum":-70,"maximum":-5},"cutCrossfadeMs":{"type":"integer","minimum":0,"maximum":1000}}},
+  "assets":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["id","path","kind"],"properties":{"id":{"$ref":"#/$defs/id"},"path":{"type":"string","minLength":1},"kind":{"enum":["video","image","audio"]}}}},
+  "tracks":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["id","kind"],"properties":{"id":{"$ref":"#/$defs/id"},"kind":{"enum":["video","overlay","audio","caption"]},"zIndex":{"type":"integer","minimum":-2147483648,"maximum":2147483647},"muted":{"type":"boolean"}}}},
+  "clips":{"type":"array","items":{"$ref":"#/$defs/clip"}},
+  "captions":{"type":"array","items":{"$ref":"#/$defs/caption"}}
+ },
+ "$defs":{
+  "id":{"type":"string","minLength":1},"ms":{"type":"integer","minimum":0,"maximum":18446744073709551615},"color":{"type":"string","pattern":"^#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$"},
+  "animated":{"type":"object","additionalProperties":false,"required":["from","to"],"properties":{"from":{"type":"number"},"to":{"type":"number"},"easing":{"enum":["linear","ease-in","ease-out","ease-in-out","ease-out-cubic","spring"]}}},
+  "clip":{"type":"object","additionalProperties":false,"required":["id","trackId","assetId","timelineStartMs","sourceInMs","sourceOutMs"],"properties":{
+   "id":{"$ref":"#/$defs/id"},"trackId":{"$ref":"#/$defs/id"},"assetId":{"$ref":"#/$defs/id"},"timelineStartMs":{"$ref":"#/$defs/ms"},"sourceInMs":{"$ref":"#/$defs/ms"},"sourceOutMs":{"$ref":"#/$defs/ms"},"speed":{"type":"number","minimum":0.05,"maximum":16},"volume":{"type":"number","minimum":0,"maximum":16},
+   "transform":{"type":"object","additionalProperties":false,"properties":{"x":{"$ref":"#/$defs/animated"},"y":{"$ref":"#/$defs/animated"},"scale":{"$ref":"#/$defs/animated"},"rotationDeg":{"$ref":"#/$defs/animated"},"opacity":{"$ref":"#/$defs/animated"}}},
+   "style":{"type":"object","additionalProperties":false,"properties":{"cornerRadiusPx":{"type":"number","minimum":0,"maximum":8192},"brightness":{"type":"number","minimum":-1,"maximum":1},"contrast":{"type":"number","minimum":0,"maximum":10},"saturation":{"type":"number","minimum":0,"maximum":10}}},
+   "transitionIn":{"type":"object","additionalProperties":false,"required":["type","durationMs"],"properties":{"type":{"const":"crossfade"},"durationMs":{"$ref":"#/$defs/ms"}}}
+  }},
+  "caption":{"type":"object","additionalProperties":false,"required":["id","startMs","endMs","text"],"properties":{
+   "id":{"$ref":"#/$defs/id"},"startMs":{"$ref":"#/$defs/ms"},"endMs":{"$ref":"#/$defs/ms"},"text":{"type":"string"},"style":{"enum":["bold-box","minimal","word-highlight"]},"position":{"enum":["top","center","bottom"]},"accentColor":{"$ref":"#/$defs/color"},
+   "words":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["word","startMs","endMs"],"properties":{"word":{"type":"string"},"startMs":{"$ref":"#/$defs/ms"},"endMs":{"$ref":"#/$defs/ms"}}}}
+  }}
+ }
+}
