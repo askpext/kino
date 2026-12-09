@@ -13,6 +13,7 @@ pub struct Engine {
     pub text: TextRenderer,
     images: HashMap<String, Arc<RgbaImage>>,
     pub encoders: Vec<String>,
+    pub font_key: String,
 }
 impl Engine {
     pub fn new(font: Option<&Path>) -> anyhow::Result<Self> {
@@ -22,6 +23,13 @@ impl Engine {
             text: TextRenderer::new(font)?,
             images: HashMap::new(),
             encoders: FfmpegBackend::available_encoders()?,
+            font_key: blake3::hash(&if let Some(p) = font {
+                std::fs::read(p)?
+            } else {
+                include_bytes!("../assets/fonts/NotoSans-Regular.ttf").to_vec()
+            })
+            .to_hex()
+            .to_string(),
         })
     }
     pub fn info(&self) -> serde_json::Value {
@@ -86,17 +94,21 @@ impl Engine {
             };
             images.push(img);
         }
-        let overlay = self.text.rasterize_with_guides(
-            w,
-            h,
-            &plan.captions,
-            if timecode {
-                Some((at, t.canvas.fps))
-            } else {
-                None
-            },
-            guides,
-        )?;
+        let overlay = if !plan.captions.is_empty() || timecode {
+            Some(self.text.rasterize_with_guides(
+                w,
+                h,
+                &plan.captions,
+                if timecode {
+                    Some((at, t.canvas.fps))
+                } else {
+                    None
+                },
+                guides,
+            )?)
+        } else {
+            None
+        };
         let mut layers: Vec<_> = plan
             .layers
             .iter()
@@ -114,8 +126,8 @@ impl Engine {
                 saturation: l.style.saturation as f32,
             })
             .collect();
-        if !plan.captions.is_empty() || timecode {
-            layers.push(LayerInput::plain(&overlay));
+        if let Some(overlay) = &overlay {
+            layers.push(LayerInput::plain(overlay));
         }
         self.gpu.composite(
             w,

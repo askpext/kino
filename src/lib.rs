@@ -6,5 +6,6 @@ pub mod codec;
 pub mod dag;
 pub mod engine;
 pub mod gpu;
+pub mod render;
 pub mod schema;
 pub mod text;

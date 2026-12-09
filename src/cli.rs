@@ -17,6 +17,13 @@ pub struct Args {
 }
 #[derive(Subcommand)]
 pub enum Command {
+    Render {
+        timeline: PathBuf,
+        #[arg(short, long)]
+        output: PathBuf,
+        #[arg(long)]
+        cache_dir: Option<PathBuf>,
+    },
     Validate {
         timeline: PathBuf,
     },
@@ -63,6 +70,24 @@ pub enum Command {
 pub fn run() -> anyhow::Result<bool> {
     let args = Args::parse();
     match args.command {
+        Command::Render {
+            timeline,
+            output,
+            cache_dir,
+        } => {
+            let t = Timeline::load(timeline)?;
+            t.ensure_valid()?;
+            let mut engine = Engine::new(args.font.as_deref())?;
+            let report = crate::render::render(
+                &mut engine,
+                &t,
+                &output,
+                &cache_dir.unwrap_or_else(cache::default_dir),
+                |event| eprintln!("{event}"),
+            )?;
+            println!("{}", serde_json::to_string(&report)?);
+            Ok(true)
+        }
         Command::Validate { timeline } => {
             let t = Timeline::load(timeline)?;
             let errors = t.validate();
