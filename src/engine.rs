@@ -17,6 +17,12 @@ pub struct Engine {
     pub svg: crate::svg::SvgRenderer,
 }
 impl Engine {
+    pub fn clear_caches(&mut self) {
+        self.codec = FfmpegBackend::new();
+        self.images.clear();
+        self.svg = Default::default();
+        self.gpu.clear_texture_cache();
+    }
     pub fn new(font: Option<&Path>) -> anyhow::Result<Self> {
         Self::with_options(font, None, None)
     }

@@ -42,6 +42,9 @@ struct CachedTexture {
     bytes: usize,
     used: u64,
 }
+pub struct PreparedScene {
+    groups: Vec<wgpu::BindGroup>,
+}
 pub struct Gpu {
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
@@ -229,49 +232,10 @@ impl Gpu {
         );
         view
     }
-    pub fn composite(
-        &mut self,
-        width: u32,
-        height: u32,
-        background: [u8; 4],
-        layers: &[LayerInput<'_>],
-    ) -> Result<RgbaImage> {
-        anyhow::ensure!(
-            width > 0
-                && height > 0
-                && width <= self.device.limits().max_texture_dimension_2d
-                && height <= self.device.limits().max_texture_dimension_2d,
-            "Canvas exceeds GPU limits"
-        );
-        let row = (width * 4).div_ceil(256) * 256;
-        if !self
-            .target
-            .as_ref()
-            .is_some_and(|(w, h, _, _)| *w == width && *h == height)
-        {
-            let target = self.device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("KINO offscreen"),
-                size: wgpu::Extent3d {
-                    width,
-                    height,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba8Unorm,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-                texture_binding_view_dimension: None,
-                view_formats: &[],
-            });
-            let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("RGBA readback"),
-                size: row as u64 * height as u64,
-                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-                mapped_at_creation: false,
-            });
-            self.target = Some((width, height, target, buffer));
-        }
+    pub fn clear_texture_cache(&mut self) {
+        self.textures.clear();
+    }
+    pub fn prepare(&mut self, width: u32, height: u32, layers: &[LayerInput<'_>]) -> PreparedScene {
         let mut groups = vec![];
         for l in layers {
             let view = self.upload(l.image);
@@ -319,6 +283,61 @@ impl Gpu {
                 ],
             }));
         }
+        PreparedScene { groups }
+    }
+    pub fn composite(
+        &mut self,
+        width: u32,
+        height: u32,
+        background: [u8; 4],
+        layers: &[LayerInput<'_>],
+    ) -> Result<RgbaImage> {
+        let scene = self.prepare(width, height, layers);
+        self.composite_prepared(width, height, background, &scene)
+    }
+    pub fn composite_prepared(
+        &mut self,
+        width: u32,
+        height: u32,
+        background: [u8; 4],
+        scene: &PreparedScene,
+    ) -> Result<RgbaImage> {
+        anyhow::ensure!(
+            width > 0
+                && height > 0
+                && width <= self.device.limits().max_texture_dimension_2d
+                && height <= self.device.limits().max_texture_dimension_2d,
+            "Canvas exceeds GPU limits"
+        );
+        let row = (width * 4).div_ceil(256) * 256;
+        if !self
+            .target
+            .as_ref()
+            .is_some_and(|(w, h, _, _)| *w == width && *h == height)
+        {
+            let target = self.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("KINO offscreen"),
+                size: wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                texture_binding_view_dimension: None,
+                view_formats: &[],
+            });
+            let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("RGBA readback"),
+                size: row as u64 * height as u64,
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            self.target = Some((width, height, target, buffer));
+        }
         let (_, _, target, buffer) = self.target.as_ref().unwrap();
         let view = target.create_view(&Default::default());
         let mut encoder = self.device.create_command_encoder(&Default::default());
@@ -342,7 +361,7 @@ impl Gpu {
                 ..Default::default()
             });
             pass.set_pipeline(&self.pipeline);
-            for group in &groups {
+            for group in &scene.groups {
                 pass.set_bind_group(0, group, &[]);
                 pass.draw(0..3, 0..1);
             }
