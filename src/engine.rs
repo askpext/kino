@@ -75,6 +75,7 @@ impl Engine {
         let h = (t.canvas.height as f64 * scale).round().max(1.0) as u32;
         anyhow::ensure!(w <= 8192 && h <= 8192, "Preview exceeds 8192 pixels");
         let plan = dag::evaluate(t, at);
+        self.codec.protected_scopes = plan.layers.iter().map(|l| l.clip_id.clone()).collect();
         let mut images = vec![];
         for l in &plan.layers {
             if let Some(markup) = &l.svg_markup {

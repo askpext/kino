@@ -1,5 +1,6 @@
 pub mod analyze;
 pub mod audio;
+pub mod bench;
 pub mod cache;
 pub mod cli;
 pub mod codec;

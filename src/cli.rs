@@ -21,6 +21,14 @@ pub struct Args {
 }
 #[derive(Subcommand)]
 pub enum Command {
+    Bench {
+        #[arg(long)]
+        quick: bool,
+        #[arg(long, default_value = "BENCHMARKS.md")]
+        out_md: PathBuf,
+        #[arg(long, default_value = "bench.json")]
+        out_json: PathBuf,
+    },
     Devices,
     Serve,
     Render {
@@ -76,6 +84,20 @@ pub enum Command {
 pub fn run() -> anyhow::Result<bool> {
     let args = Args::parse();
     match args.command {
+        Command::Bench {
+            quick,
+            out_md,
+            out_json,
+        } => {
+            crate::bench::run(
+                quick,
+                &out_md,
+                &out_json,
+                args.gpu.as_deref(),
+                &args.encoder,
+            )?;
+            Ok(true)
+        }
         Command::Devices => {
             println!("{}", crate::gpu::devices());
             Ok(true)

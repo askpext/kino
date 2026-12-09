@@ -111,6 +111,7 @@ pub fn probe_media(path: &Path) -> Result<Value> {
     Ok(p)
 }
 struct Worker {
+    scope: String,
     child: Child,
     stdout: ChildStdout,
     next: u64,
@@ -137,6 +138,8 @@ pub struct FfmpegBackend {
     pub decoded_frames: u64,
     pub decoder_spawns: u64,
     pub clip_scope: String,
+    pub protected_scopes: std::collections::HashSet<String>,
+    pub streaming_mode: bool,
     pub target_fps: Option<u32>,
 }
 impl FfmpegBackend {
@@ -233,16 +236,21 @@ impl VideoDecoder for FfmpegBackend {
             self.cache_hits += 1;
             return Ok(c.image.clone());
         }
-        let restart = self
-            .workers
-            .get(&worker_key)
-            .is_none_or(|s| index < s.next || index - s.next > rate.ceil() as u64);
+        let restart = self.workers.get(&worker_key).is_none_or(|s| {
+            index < s.next || (!self.streaming_mode && index - s.next > rate.ceil() as u64)
+        });
         if restart {
             self.decoder_spawns += 1;
             self.workers.remove(&worker_key);
             if self.workers.len() >= 8 {
-                let k = self.workers.keys().next().unwrap().clone();
-                self.workers.remove(&k);
+                let key = self
+                    .workers
+                    .iter()
+                    .find(|(_, w)| !self.protected_scopes.contains(&w.scope))
+                    .map(|(k, _)| k.clone());
+                if let Some(k) = key {
+                    self.workers.remove(&k);
+                }
             }
             let seek = if is_vfr {
                 0.0
@@ -290,6 +298,7 @@ impl VideoDecoder for FfmpegBackend {
             self.workers.insert(
                 worker_key.clone(),
                 Worker {
+                    scope: self.clip_scope.clone(),
                     child,
                     stdout,
                     next: if is_vfr { 0 } else { index },

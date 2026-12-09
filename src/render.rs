@@ -17,6 +17,7 @@ pub struct RenderReport {
     pub chunks_cached: u64,
     pub chunks_rendered: u64,
     pub elapsed_ms: u128,
+    pub audio_peak_buffer_bytes: usize,
     pub encoder_used: String,
     pub output_path: PathBuf,
 }
@@ -73,6 +74,7 @@ pub fn render(
     let mut chosen = None;
     let encoders = engine.encoders.clone();
     let mut last_error = None;
+    engine.codec.streaming_mode = true;
     for encoder in encoders {
         match video_chunks(engine, t, cache_dir, &encoder, &mut progress) {
             Ok(result) => {
@@ -87,15 +89,20 @@ pub fn render(
             }
         }
     }
+    engine.codec.streaming_mode = false;
     let (encoder, (paths, cached, rendered)) = chosen
         .ok_or_else(|| last_error.unwrap_or_else(|| anyhow::anyhow!("No available encoder")))?;
+    if let Some(index) = engine.encoders.iter().position(|e| e == &encoder) {
+        let selected = engine.encoders.remove(index);
+        engine.encoders.insert(0, selected);
+    }
     let work = tempfile::tempdir_in(cache_dir)?;
     let raw = work.path().join("mix.wav");
     let normalized = work.path().join("normalized.wav");
     progress(
         json!({"stage":"audio","chunksTotal":paths.len(),"chunksCached":cached,"chunksRendered":rendered}),
     );
-    audio::mix_to_wav(t, &mut engine.codec, &raw)?;
+    let audio_stats = audio::mix_to_wav(t, &mut engine.codec, &raw)?;
     audio::normalize(&raw, &normalized, t.audio.target_lufs)?;
     let concat = work.path().join("concat.txt");
     let mut list = String::new();
@@ -155,6 +162,7 @@ pub fn render(
         chunks_cached: cached,
         chunks_rendered: rendered,
         elapsed_ms: now.elapsed().as_millis(),
+        audio_peak_buffer_bytes: audio_stats.peak_buffer_bytes,
         encoder_used: encoder,
         output_path: output,
     };

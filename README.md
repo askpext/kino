@@ -1,4 +1,4 @@
-# KINO
+# KINO v0.2
 
 An open-source, headless GPU video compositor for AI agents, TUIs such as SPLICE,
 and automation pipelines. Feed it a versioned JSON timeline; get preview PNG/RGBA
@@ -55,7 +55,8 @@ timeline.v1 -> validation -> deterministic FramePlan / AudioPlan
                               concat + AAC mux -> MP4
 ```
 
-`schema.rs` owns the IR and structured validation; `dag.rs` evaluates it without
+`svg.rs` provides resvg rasterization and a bounded raster LRU. `bench.rs` runs
+real child processes and OS RSS sampling. `schema.rs` owns the IR and structured validation; `dag.rs` evaluates it without
 media decoding. `cache.rs` hashes visual plans. `codec/` is the replaceable
 decoder/encoder boundary; its default implementation uses FFmpeg subprocesses.
 `gpu/` contains the WGSL affine transform, rounded SDF mask, alpha blend, color
@@ -229,15 +230,23 @@ mixed and normalized every render; changing only audio reuses video chunks.
 
 The default cache is `<OS temp>/kino-cache`. Cache entries are checked with
 FFprobe; corrupt entries are rebuilt. Chunks and final outputs are published
-atomically. The renderer probes usable NVENC / VideoToolbox encoders, then x264,
+atomically. The renderer smoke-encodes two frames with NVENC, VideoToolbox,
+AMF and QSV candidates, then x264,
 and retries with another encoder after a failure. Cache profiles keep encoders
 separate. Outputs cannot overwrite source assets. Cached chunks are stream-copy
 concatenated and muxed with AAC; final video is H.264, YUV420p.
 
-This v1 implementation keeps whole decoded audio assets and the final mix in RAM;
-long-form jobs need memory proportional to audio duration. Video preview decode
-uses the reported average source frame rate and timestamp seeks, so variable-rate
-sources should first be conformed to constant frame rate for frame-exact work.
+Audio streams two-second mix windows to disk and runs measured loudness
+normalization in two streaming passes. Source windows include interpolation
+padding; fades use absolute clip positions, so window joins add no fades. A
+10/60/300s test verifies bounded audio buffers. Fixed buffers alone do not prove
+constant total process RSS: measured process memory is in the benchmark report.
+VFR detection compares rates and samples up to eight seconds of frame timestamp
+variance. VFR decode applies a PTS-driven `fps=<timeline_fps>` filter automatically;
+`validate` emits a structured notice and `analyze` returns `isVfr`. To preserve a
+consistent global CFR grid, cold VFR seeks currently decode from the start;
+nearby warm requests reuse the pipe and frame LRU. Deep random VFR access can
+therefore be slower than CFR access.
 Scene detection is an FFmpeg scene-score threshold of 0.3; layout checks report
 geometry, not object/face recognition. Asset keys use metadata, so changing bytes
 while deliberately preserving file size and mtime requires clearing the cache.
@@ -248,6 +257,79 @@ Tests generate their own four-second H.264/AAC fixture. They cover easing and
 ordering, hash locality, structured errors, GPU corner/caption pixels, decoder
 reuse, silence detection, gain/speed/fades, measured loudness/peak, MP4 streams,
 incremental/corrupt caches, and multi-request RPC sessions with progress/error
-recovery. Hardware encoding is capability-dependent; x264 remains the fallback.
+recovery. Hardware encoding is capability-dependent; x264 remains the fallback. Tests also
+cover VFR frame/stream sync, bounded streaming audio, SVG cache paths, checked-in
+visual references, SSIM/PSNR and bit-exact same-adapter renders.
 
 MIT licensed; bundled Noto Sans is SIL OFL 1.1.
+
+## GPU routing and SVG motion
+
+`kino devices --json` lists stable adapter indices, vendor/device IDs, types and
+backends. Default routing ranks discrete, integrated, virtual, then CPU devices;
+it prefers Vulkan, DX12, then Metal for equivalent devices. `--gpu <index|name>`
+overrides that choice; `KINO_GPU` supplies an environment default. `engine.info`
+reports the full list, `selectedAdapter`, `backend` and `selectedEncoder`.
+`--encoder auto|nvenc|videotoolbox|amf|qsv|libx264` allows explicit comparisons.
+An explicit unavailable encoder returns an error; auto selection can fall back.
+
+Schema version 1 remains backward-compatible. SVG assets accept `kind: "svg"`
+and either `path` or `svgMarkup`. Overlay clips may carry markup and omit `assetId`:
+
+```json
+{
+  "id": "callout", "trackId": "V2", "timelineStartMs": 0,
+  "sourceInMs": 0, "sourceOutMs": 60000,
+  "svgMarkup": "<svg xmlns='http://www.w3.org/2000/svg' width='200' height='100'><rect x='4' y='4' width='192' height='92' rx='12' fill='#142b3b' stroke='#32efbe' stroke-width='4'/></svg>",
+  "transform": {
+    "x": {"from": 0.25, "to": 0.4, "easing": "spring"},
+    "scale": {"from": 0.2, "to": 0.3, "easing": "ease-out-cubic"}
+  }
+}
+```
+
+Vectors rasterize at their current rendered pixel dimensions, including preview
+scale, and inherit GPU opacity, rotation, corner masks and grading. Raster keys
+include markup hash and dimensions; the raster LRU budget is 64 MiB. SVG text
+uses bundled Noto Sans. Embedded bitmap decoding is disabled in resvg's feature
+set. SVG scripts, CSS animation and SMIL are not interpreted; motion comes from
+the timeline's deterministic transforms.
+
+## Reproducible benchmarks and visual regression
+
+Run the actual release binary:
+
+```sh
+cargo build --release
+./target/release/kino bench --out-md BENCHMARKS.md --out-json bench.json
+```
+
+The FFmpeg comparison requires its `subtitles` (libass), `zoompan`, and `geq`
+filters, plus PNG support. Those are benchmark-baseline requirements, not native
+Rust build dependencies.
+
+Recorded release run: the 60s 1080p caption edit reused **29/30 chunks**, taking
+**17.13s versus 102.58s cold (5.99×)**. Sequential preview p50 was **8.66ms**;
+the prepared four-layer ceiling was **75.28 FPS**. Sampled KINO peak RSS ranged
+from **290–353 MiB** across 10/60/300s. FFmpeg had better random-preview p95 and
+sequential p99 in this run; cold export times were close. These are single-machine
+results on Ryzen 5 5500H / integrated AMD Vulkan / libx264, not general guarantees.
+
+[Measured results and methodology](BENCHMARKS.md) cover warm stdio vision
+latency, a 60s 1080p30 caption edit versus a full FFmpeg filter_complex render,
+10/60/300s process RSS and throughput, and 300 prepared four-layer GPU/readback
+frames. [Raw samples and machine/build profile](bench.json) are retained.
+`--quick` uses a 10s edit workload and 10/30/120s scaling; debug measurements are
+labeled development-only. Full mode rejects debug builds. Media and caches are
+generated deterministically in an auto-cleaned temporary directory.
+
+The golden scene is `tests/baselines/rich.png`. Tests require SSIM >= 0.99,
+check active-word color and rounded corners, compare same-adapter RGBA BLAKE3
+digests, and require cached-chunk frame SSIM >= 0.995. SSIM uses 8x8 luminance
+windows; PSNR uses luminance MSE. To intentionally regenerate the reference,
+set `KINO_UPDATE_BASELINES=1` for `cargo test --test visual_diff`, inspect the PNG,
+then rerun without that environment variable before committing.
+
+One initial debug visual test aborted on a native memory precondition and did
+not reproduce in subsequent stress reruns or the accumulated suite. The cause
+is unconfirmed and is retained in the benchmark verification notes.

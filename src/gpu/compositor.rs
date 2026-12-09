@@ -67,13 +67,14 @@ impl Gpu {
                 wgpu::InstanceDescriptor::new_without_display_handle_from_env(),
             );
             let mut detected = super::enumerate(&instance).await;
+            let preferred = instance
+                .request_adapter(&wgpu::RequestAdapterOptions {
+                    power_preference: wgpu::PowerPreference::HighPerformance,
+                    ..Default::default()
+                })
+                .await;
             if detected.is_empty() {
-                let mut a = instance
-                    .request_adapter(&wgpu::RequestAdapterOptions {
-                        power_preference: wgpu::PowerPreference::HighPerformance,
-                        ..Default::default()
-                    })
-                    .await;
+                let mut a = preferred;
                 if a.is_err() {
                     a = instance
                         .request_adapter(&wgpu::RequestAdapterOptions {
