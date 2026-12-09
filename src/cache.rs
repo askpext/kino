@@ -6,7 +6,12 @@ pub fn default_dir() -> PathBuf {
     std::env::temp_dir().join("kino-cache")
 }
 pub fn total_frames(t: &Timeline) -> u64 {
-    (t.duration_ms() * t.canvas.fps as u64).div_ceil(1000)
+    (t.duration_ms() as u128 * t.canvas.fps as u128)
+        .div_ceil(1000)
+        .min(u64::MAX as u128) as u64
+}
+pub fn frame_timestamp(frame: u64, fps: u32) -> u64 {
+    ((frame as u128 * 1000) / fps.max(1) as u128).min(u64::MAX as u128) as u64
 }
 pub fn chunk_count(t: &Timeline) -> u64 {
     total_frames(t).div_ceil(t.canvas.fps as u64 * 2)
@@ -21,7 +26,7 @@ pub fn chunk_hash(t: &Timeline, index: u64) -> anyhow::Result<String> {
     h.update(&serde_json::to_vec(&t.canvas)?);
     let mut assets = std::collections::BTreeSet::new();
     for frame in index * fps * 2..((index + 1) * fps * 2).min(total_frames(t)) {
-        let p = dag::evaluate(t, frame * 1000 / fps);
+        let p = dag::evaluate(t, frame_timestamp(frame, t.canvas.fps));
         for l in &p.layers {
             assets.insert(l.asset_id.clone());
         }

@@ -17,6 +17,7 @@ pub struct Args {
 }
 #[derive(Subcommand)]
 pub enum Command {
+    Serve,
     Render {
         timeline: PathBuf,
         #[arg(short, long)]
@@ -70,6 +71,16 @@ pub enum Command {
 pub fn run() -> anyhow::Result<bool> {
     let args = Args::parse();
     match args.command {
+        Command::Serve => {
+            if let Err(e) = crate::rpc::serve(args.font.as_deref()) {
+                eprintln!(
+                    "{}",
+                    serde_json::json!({"error":{"message":format!("{e:#}")}})
+                );
+                return Ok(false);
+            }
+            Ok(true)
+        }
         Command::Render {
             timeline,
             output,
@@ -89,13 +100,9 @@ pub fn run() -> anyhow::Result<bool> {
             Ok(true)
         }
         Command::Validate { timeline } => {
-            let t = Timeline::load(timeline)?;
-            let errors = t.validate();
-            println!(
-                "{}",
-                serde_json::json!({"valid":errors.is_empty(),"errors":errors})
-            );
-            Ok(errors.is_empty())
+            let report = crate::schema::validate_file(timeline)?;
+            println!("{report}");
+            Ok(report["valid"] == true)
         }
         Command::Diff { old, new } => {
             let a = Timeline::load(old)?;

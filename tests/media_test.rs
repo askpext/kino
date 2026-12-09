@@ -14,6 +14,14 @@ fn persistent_decode_previews_and_semantic_analysis() -> anyhow::Result<()> {
     codec.decode_frame(&f.media, 100, (160, 90))?;
     assert_eq!(codec.cache_hits, 1);
     assert_eq!(codec.decoded_frames, 2);
+    let sequential = codec.decode_frame(&f.media, 200, (160, 90))?;
+    let mut fresh = FfmpegBackend::new();
+    let seeked = fresh.decode_frame(&f.media, 200, (160, 90))?;
+    assert_eq!(
+        sequential.as_raw(),
+        seeked.as_raw(),
+        "Fractional frame timestamps must not skip a frame on seek"
+    );
     let mut engine = Engine::new(None)?;
     let frame = engine.frame(&f.timeline, 2800, 0.5, true)?;
     assert_eq!(frame.dimensions(), (80, 45));

@@ -176,7 +176,12 @@ impl VideoDecoder for FfmpegBackend {
                     "-threads",
                     "1",
                     "-ss",
-                    &format!("{:.9}", index as f64 / rate),
+                    // FFmpeg seeks in microseconds. Round down so a fractional
+                    // frame timestamp cannot round past the requested frame.
+                    &format!(
+                        "{:.6}",
+                        (index as f64 / rate * 1_000_000.0).floor() / 1_000_000.0
+                    ),
                     "-i",
                 ])
                 .arg(path)

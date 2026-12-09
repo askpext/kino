@@ -180,7 +180,7 @@ impl TextRenderer {
                 ms / 60000 % 60,
                 ms / 1000 % 60,
                 ms % 1000,
-                ms * fps as u64 / 1000
+                ms as u128 * fps as u128 / 1000
             );
             let size = (height as f32 * 0.035).max(10.0);
             let mut b = Buffer::new(&mut self.fonts, Metrics::new(size, size * 1.4));

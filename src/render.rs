@@ -203,7 +203,8 @@ fn video_chunks(
                 encoder,
             )?;
             for frame in start..end {
-                let rgba = engine.frame(t, frame * 1000 / fps, 1.0, false)?;
+                let rgba =
+                    engine.frame(t, cache::frame_timestamp(frame, t.canvas.fps), 1.0, false)?;
                 writer.write_frame(&rgba)?;
             }
             writer.finish()?;

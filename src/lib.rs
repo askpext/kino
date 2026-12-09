@@ -7,5 +7,6 @@ pub mod dag;
 pub mod engine;
 pub mod gpu;
 pub mod render;
+pub mod rpc;
 pub mod schema;
 pub mod text;

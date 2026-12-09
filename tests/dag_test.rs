@@ -79,3 +79,12 @@ fn negative_timestamp_rejected() {
     v["captions"][0]["startMs"] = serde_json::json!(-1);
     assert!(serde_json::from_value::<Timeline>(v).is_err());
 }
+#[test]
+fn structured_negative_trim_error() {
+    let mut v = serde_json::to_value(timeline()).unwrap();
+    v["clips"] = serde_json::json!([{"id":"bad-clip","trackId":"V1","assetId":"a","timelineStartMs":0,"sourceInMs":-2,"sourceOutMs":1000}]);
+    let report = kino::schema::validation_report(v, std::path::PathBuf::new());
+    assert_eq!(report["valid"], false);
+    assert_eq!(report["errors"][0]["clipId"], "bad-clip");
+    assert_eq!(report["errors"][0]["field"], "clips[0].sourceInMs");
+}

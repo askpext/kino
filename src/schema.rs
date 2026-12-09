@@ -1,4 +1,4 @@
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::IntoDeserializer};
 use std::{
     collections::HashSet,
     path::{Path, PathBuf},
@@ -284,15 +284,62 @@ pub struct ValidationError {
     pub message: String,
     pub hint: String,
 }
+#[derive(Debug, thiserror::Error)]
+#[error("Timeline has validation errors")]
+pub struct DocumentError {
+    pub errors: Vec<ValidationError>,
+}
+pub fn from_document(
+    value: serde_json::Value,
+    base_dir: PathBuf,
+) -> Result<Timeline, DocumentError> {
+    let result: Result<Timeline, _> =
+        serde_path_to_error::deserialize(value.clone().into_deserializer());
+    match result {
+        Ok(mut t) => {
+            t.base_dir = base_dir;
+            Ok(t)
+        }
+        Err(e) => {
+            let field = e.path().to_string();
+            let clip_id = field
+                .strip_prefix("clips[")
+                .and_then(|s| s.split_once(']'))
+                .and_then(|(i, _)| i.parse::<usize>().ok())
+                .and_then(|i| value["clips"][i]["id"].as_str())
+                .map(str::to_owned);
+            Err(DocumentError{errors:vec![ValidationError{code:"schema".into(),clip_id,field,message:e.inner().to_string(),hint:"Use the timeline.v1 schema; timestamps must be nonnegative integer milliseconds and required fields must be present".into()}]})
+        }
+    }
+}
+pub fn validation_report(value: serde_json::Value, base_dir: PathBuf) -> serde_json::Value {
+    let errors = match from_document(value, base_dir) {
+        Ok(t) => t.validate(),
+        Err(e) => e.errors,
+    };
+    serde_json::json!({"valid":errors.is_empty(),"errors":errors})
+}
+pub fn validate_file(path: impl AsRef<Path>) -> anyhow::Result<serde_json::Value> {
+    let path = std::fs::canonicalize(path)?;
+    let bytes = std::fs::read(&path)?;
+    Ok(match serde_json::from_slice(&bytes) {
+        Ok(v) => validation_report(v, path.parent().unwrap().into()),
+        Err(e) => {
+            serde_json::json!({"valid":false,"errors":[{"code":"parse","clipId":null,"field":"$","message":e.to_string(),"hint":"Correct the JSON syntax"}]})
+        }
+    })
+}
 impl Timeline {
     pub fn load(path: impl AsRef<Path>) -> anyhow::Result<Self> {
         let path = std::fs::canonicalize(path)?;
-        let mut t: Self = serde_json::from_slice(&std::fs::read(&path)?)?;
-        t.base_dir = path.parent().unwrap().to_owned();
-        Ok(t)
+        Ok(from_document(
+            serde_json::from_slice(&std::fs::read(&path)?)?,
+            path.parent().unwrap().into(),
+        )?)
     }
     pub fn asset_path(&self, a: &Asset) -> PathBuf {
-        self.base_dir.join(&a.path)
+        let path = self.base_dir.join(&a.path);
+        std::fs::canonicalize(&path).unwrap_or(path)
     }
     pub fn duration_ms(&self) -> u64 {
         self.clips
@@ -555,7 +602,9 @@ impl Timeline {
     }
     pub fn ensure_valid(&self) -> anyhow::Result<()> {
         let e = self.validate();
-        anyhow::ensure!(e.is_empty(), "{}", serde_json::to_string(&e)?);
+        if !e.is_empty() {
+            return Err(DocumentError { errors: e }.into());
+        }
         Ok(())
     }
 }

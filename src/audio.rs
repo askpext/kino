@@ -41,6 +41,9 @@ pub fn mix(t: &Timeline, codec: &mut impl CodecBackend) -> anyhow::Result<Vec<f3
         for i in 0..length.min(out.len() / 2 - start) {
             let pos = c.source_in_ms as f64 * SAMPLE_RATE as f64 / 1000.0 + i as f64 * c.speed;
             let n = pos.floor() as usize;
+            if n >= src.len() / 2 {
+                continue;
+            }
             let f = (pos - n as f64) as f32;
             let gain = c.volume as f32
                 * if fade == 0 {
