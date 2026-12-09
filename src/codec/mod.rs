@@ -14,6 +14,11 @@ pub trait VideoEncoder {
     fn finish(&mut self) -> anyhow::Result<()>;
 }
 pub trait CodecBackend: VideoDecoder {
-    fn decode_audio(&mut self, path: &Path) -> anyhow::Result<Vec<f32>>;
+    fn decode_audio_window(
+        &mut self,
+        path: &Path,
+        start_sample: u64,
+        frames: usize,
+    ) -> anyhow::Result<Vec<f32>>;
     fn probe(&mut self, path: &Path) -> anyhow::Result<serde_json::Value>;
 }

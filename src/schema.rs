@@ -313,11 +313,23 @@ pub fn from_document(
     }
 }
 pub fn validation_report(value: serde_json::Value, base_dir: PathBuf) -> serde_json::Value {
+    let mut notices = vec![];
     let errors = match from_document(value, base_dir) {
-        Ok(t) => t.validate(),
+        Ok(t) => {
+            for a in &t.assets {
+                if a.kind == AssetKind::Video && t.asset_path(a).is_file() {
+                    if let Ok(p) = crate::codec::ffmpeg_pipe::probe_media(&t.asset_path(a)) {
+                        if p["isVfr"] == true {
+                            notices.push(serde_json::json!({"code":"vfrConform","assetId":a.id,"message":"VFR source will be PTS-normalized to the timeline CFR","targetFps":t.canvas.fps}));
+                        }
+                    }
+                }
+            }
+            t.validate()
+        }
         Err(e) => e.errors,
     };
-    serde_json::json!({"valid":errors.is_empty(),"errors":errors})
+    serde_json::json!({"valid":errors.is_empty(),"errors":errors,"notices":notices})
 }
 pub fn validate_file(path: impl AsRef<Path>) -> anyhow::Result<serde_json::Value> {
     let path = std::fs::canonicalize(path)?;

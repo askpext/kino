@@ -71,7 +71,11 @@ fn persistent_decode_previews_and_semantic_analysis() -> anyhow::Result<()> {
 fn anti_pop_gain_speed_mixing_and_two_pass_loudness() -> anyhow::Result<()> {
     let f = fixtures::fixture()?;
     let mut codec = FfmpegBackend::new();
-    let pcm = audio::mix(&f.timeline, &mut codec)?;
+    let mixed = f.dir.path().join("mixed.wav");
+    audio::mix_to_wav(&f.timeline, &mut codec, &mixed)?;
+    let pcm: Vec<f32> = hound::WavReader::open(&mixed)?
+        .samples::<f32>()
+        .collect::<Result<_, _>>()?;
     assert_eq!(pcm.len(), 4 * 48000 * 2);
     assert_eq!(pcm[0], 0.0);
     assert!(pcm[pcm.len() - 2].abs() < 1e-6);
@@ -112,7 +116,11 @@ fn anti_pop_gain_speed_mixing_and_two_pass_loudness() -> anyhow::Result<()> {
     t.clips[0].source_out_ms = 1000;
     t.clips[0].speed = 2.0;
     t.clips[0].volume = 0.5;
-    let p = audio::mix(&t, &mut codec)?;
+    let mixed = f.dir.path().join("step-mixed.wav");
+    audio::mix_to_wav(&t, &mut codec, &mixed)?;
+    let p: Vec<f32> = hound::WavReader::open(mixed)?
+        .samples::<f32>()
+        .collect::<Result<_, _>>()?;
     assert_eq!(p.len(), 48000);
     assert_eq!(p[0], 0.0);
     assert_eq!(p[p.len() - 1], 0.0);

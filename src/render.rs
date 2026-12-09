@@ -92,9 +92,7 @@ pub fn render(
     progress(
         json!({"stage":"audio","chunksTotal":paths.len(),"chunksCached":cached,"chunksRendered":rendered}),
     );
-    let samples = audio::mix(t, &mut engine.codec)?;
-    audio::write_wav(&raw, &samples)?;
-    drop(samples);
+    audio::mix_to_wav(t, &mut engine.codec, &raw)?;
     audio::normalize(&raw, &normalized, t.audio.target_lufs)?;
     let concat = work.path().join("concat.txt");
     let mut list = String::new();

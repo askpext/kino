@@ -50,13 +50,13 @@ pub fn analyze(path: &Path, noise_db: f64, min_silence_ms: u64) -> anyhow::Resul
         if let Some(s) = start {
             silences.push(json!({"startMs":s,"endMs":(duration*1000.0).round() as u64}));
         }
-        let pcm = codec.decode_audio(path)?;
-        for (i, bin) in pcm.chunks(4800 * 2).enumerate() {
-            let rms =
-                (bin.iter().map(|v| (*v as f64).powi(2)).sum::<f64>() / bin.len() as f64).sqrt();
-            energy.push(
-                json!({"timestampMs":i*100,"rmsDb":(20.0*rms.max(1e-6).log10()).max(-120.0)}),
-            );
+        for start in (0..(duration * 48000.0).ceil() as u64).step_by(96000) {
+            let pcm = codec.decode_audio_window(path, start, 96000)?;
+            for (i, bin) in pcm.chunks(9600).enumerate() {
+                let rms = (bin.iter().map(|v| (*v as f64).powi(2)).sum::<f64>() / bin.len() as f64)
+                    .sqrt();
+                energy.push(json!({"timestampMs":start/48+i as u64*100,"rmsDb":(20.0*rms.max(1e-6).log10()).max(-120.0)}));
+            }
         }
     }
     let mut scenes = vec![];
@@ -87,7 +87,7 @@ pub fn analyze(path: &Path, noise_db: f64, min_silence_ms: u64) -> anyhow::Resul
     }
     let layout=video.map(|v|{let w=v["width"].as_u64().unwrap_or(0);let h=v["height"].as_u64().unwrap_or(1);json!({"width":w,"height":h,"aspectRatio":w as f64/h as f64,"orientation":if w>=h {"landscape"}else{"portrait"},"evenDimensions":w%2==0&&h%2==0})});
     Ok(
-        json!({"durationMs":(duration*1000.0).round() as u64,"fps":video.map(|v|fps(v["avg_frame_rate"].as_str().unwrap_or("30/1"))),"videoCodec":video.and_then(|v|v["codec_name"].as_str()),"audioCodec":audio.and_then(|v|v["codec_name"].as_str()),"silences":silences,"audioEnergy":energy,"sceneChangesMs":scenes,"layout":layout}),
+        json!({"isVfr":info["isVfr"],"vfrSampleFrames":info["vfrSampleFrames"],"durationMs":(duration*1000.0).round() as u64,"fps":video.map(|v|fps(v["avg_frame_rate"].as_str().unwrap_or("30/1"))),"videoCodec":video.and_then(|v|v["codec_name"].as_str()),"audioCodec":audio.and_then(|v|v["codec_name"].as_str()),"silences":silences,"audioEnergy":energy,"sceneChangesMs":scenes,"layout":layout}),
     )
 }
 fn number_after(line: &str, key: &str) -> Option<f64> {

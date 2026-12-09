@@ -48,7 +48,8 @@ pub fn fps(s: &str) -> f64 {
     if v.is_finite() && v > 0.0 { v } else { 30.0 }
 }
 fn fingerprint(path: &Path) -> Result<String> {
-    let m = std::fs::metadata(path)?;
+    let path = std::fs::canonicalize(path)?;
+    let m = std::fs::metadata(&path)?;
     Ok(format!(
         "{}:{}:{}",
         path.display(),
@@ -57,6 +58,57 @@ fn fingerprint(path: &Path) -> Result<String> {
             .duration_since(std::time::UNIX_EPOCH)?
             .as_nanos()
     ))
+}
+pub fn probe_media(path: &Path) -> Result<Value> {
+    let mut p = probe_file(path)?;
+    let video = p["streams"]
+        .as_array()
+        .and_then(|s| s.iter().find(|v| v["codec_type"] == "video"));
+    let mut is_vfr = false;
+    let mut samples = 0;
+    if let Some(v) = video {
+        let avg = fps(v["avg_frame_rate"].as_str().unwrap_or("0"));
+        let nominal = fps(v["r_frame_rate"].as_str().unwrap_or("0"));
+        is_vfr = (avg - nominal).abs() / nominal > 0.01;
+        let o = Command::new("ffprobe")
+            .args([
+                "-v",
+                "error",
+                "-select_streams",
+                "v:0",
+                "-read_intervals",
+                "%+8",
+                "-show_entries",
+                "frame=best_effort_timestamp_time",
+                "-of",
+                "json",
+            ])
+            .arg(path)
+            .output()?;
+        if o.status.success() {
+            let frames: Value = serde_json::from_slice(&o.stdout)?;
+            let times: Vec<f64> = frames["frames"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|f| f["best_effort_timestamp_time"].as_str()?.parse().ok())
+                .collect();
+            samples = times.len();
+            let deltas: Vec<_> = times
+                .windows(2)
+                .map(|w| w[1] - w[0])
+                .filter(|d| *d > 0.0)
+                .collect();
+            let min = deltas.iter().copied().fold(f64::INFINITY, f64::min);
+            let max = deltas.iter().copied().fold(0.0_f64, f64::max);
+            if deltas.len() > 2 && max - min > 0.0005 {
+                is_vfr = true;
+            }
+        }
+    }
+    p["isVfr"] = serde_json::json!(is_vfr);
+    p["vfrSampleFrames"] = serde_json::json!(samples);
+    Ok(p)
 }
 struct Worker {
     child: Child,
@@ -85,6 +137,7 @@ pub struct FfmpegBackend {
     pub decoded_frames: u64,
     pub decoder_spawns: u64,
     pub clip_scope: String,
+    pub target_fps: Option<u32>,
 }
 impl FfmpegBackend {
     pub fn new() -> Self {
@@ -160,14 +213,19 @@ impl VideoDecoder for FfmpegBackend {
             .context("Asset has no video stream")?;
         let sw = stream["width"].as_u64().context("Missing video width")? as u32;
         let sh = stream["height"].as_u64().context("Missing video height")? as u32;
-        let rate = fps(stream["avg_frame_rate"].as_str().unwrap_or("30/1"));
-        let index = (ms as f64 * rate / 1000.0 + 1e-6).floor() as u64;
+        let is_vfr = probe["isVfr"] == true;
+        let rate = if is_vfr {
+            self.target_fps.unwrap_or(30) as f64
+        } else {
+            fps(stream["avg_frame_rate"].as_str().unwrap_or("30/1"))
+        };
+        let index = ((ms as f64 + 0.999) * rate / 1000.0).floor() as u64;
         let fit = (max_size.0 as f64 / sw as f64)
             .min(max_size.1 as f64 / sh as f64)
             .min(1.0);
         let w = (sw as f64 * fit).round().max(1.0) as u32;
         let h = (sh as f64 * fit).round().max(1.0) as u32;
-        let worker_key = format!("{fp}:{w}x{h}:{}", self.clip_scope);
+        let worker_key = format!("{fp}:{w}x{h}:{}:{rate}", self.clip_scope);
         let key = format!("{worker_key}:{index}");
         self.tick += 1;
         if let Some(c) = self.frames.get_mut(&key) {
@@ -186,6 +244,16 @@ impl VideoDecoder for FfmpegBackend {
                 let k = self.workers.keys().next().unwrap().clone();
                 self.workers.remove(&k);
             }
+            let seek = if is_vfr {
+                0.0
+            } else {
+                (index as f64 / rate * 1_000_000.0).floor() / 1_000_000.0
+            };
+            let filter = if is_vfr {
+                format!("fps=fps={rate}:start_time=0:round=near,scale={w}:{h}")
+            } else {
+                format!("scale={w}:{h}")
+            };
             let mut child = ffmpeg()
                 .args([
                     "-v",
@@ -195,10 +263,7 @@ impl VideoDecoder for FfmpegBackend {
                     "-ss",
                     // FFmpeg seeks in microseconds. Round down so a fractional
                     // frame timestamp cannot round past the requested frame.
-                    &format!(
-                        "{:.6}",
-                        (index as f64 / rate * 1_000_000.0).floor() / 1_000_000.0
-                    ),
+                    &format!("{:.6}", seek),
                     "-i",
                 ])
                 .arg(path)
@@ -206,7 +271,7 @@ impl VideoDecoder for FfmpegBackend {
                     "-an",
                     "-sn",
                     "-vf",
-                    &format!("scale={w}:{h}"),
+                    &filter,
                     "-fps_mode",
                     "passthrough",
                     "-pix_fmt",
@@ -227,7 +292,7 @@ impl VideoDecoder for FfmpegBackend {
                 Worker {
                     child,
                     stdout,
-                    next: index,
+                    next: if is_vfr { 0 } else { index },
                     width: w,
                     height: h,
                 },
@@ -276,14 +341,19 @@ impl CodecBackend for FfmpegBackend {
         if let Some(v) = self.probes.get(&key) {
             return Ok(v.clone());
         }
-        let v = probe_file(path)?;
+        let v = probe_media(path)?;
         if self.probes.len() > 128 {
             self.probes.clear();
         }
         self.probes.insert(key, v.clone());
         Ok(v)
     }
-    fn decode_audio(&mut self, path: &Path) -> Result<Vec<f32>> {
+    fn decode_audio_window(
+        &mut self,
+        path: &Path,
+        start_sample: u64,
+        frames: usize,
+    ) -> Result<Vec<f32>> {
         let p = self.probe(path)?;
         if !p["streams"]
             .as_array()
@@ -293,9 +363,19 @@ impl CodecBackend for FfmpegBackend {
         }
         let o = checked(
             ffmpeg()
-                .args(["-v", "error", "-threads", "1", "-i"])
+                .args([
+                    "-v",
+                    "error",
+                    "-threads",
+                    "1",
+                    "-ss",
+                    &format!("{:.9}", start_sample as f64 / 48000.0),
+                    "-i",
+                ])
                 .arg(path)
                 .args([
+                    "-t",
+                    &format!("{:.9}", frames as f64 / 48000.0),
                     "-vn",
                     "-ac",
                     "2",

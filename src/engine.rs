@@ -98,6 +98,7 @@ impl Engine {
                 }
             } else {
                 self.codec.clip_scope = l.clip_id.clone();
+                self.codec.target_fps = Some(t.canvas.fps);
                 self.codec.decode_frame(&path, l.source_time_ms, (w, h))?
             };
             images.push(img);
