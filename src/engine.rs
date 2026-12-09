@@ -17,12 +17,19 @@ pub struct Engine {
 }
 impl Engine {
     pub fn new(font: Option<&Path>) -> anyhow::Result<Self> {
+        Self::with_options(font, None, None)
+    }
+    pub fn with_options(
+        font: Option<&Path>,
+        gpu: Option<&str>,
+        encoder: Option<&str>,
+    ) -> anyhow::Result<Self> {
         Ok(Self {
-            gpu: Gpu::new()?,
+            gpu: Gpu::with_selection(gpu)?,
             codec: FfmpegBackend::new(),
             text: TextRenderer::new(font)?,
             images: HashMap::new(),
-            encoders: FfmpegBackend::available_encoders()?,
+            encoders: FfmpegBackend::select_encoders(encoder.unwrap_or("auto"))?,
             font_key: blake3::hash(&if let Some(p) = font {
                 std::fs::read(p)?
             } else {
@@ -33,7 +40,7 @@ impl Engine {
         })
     }
     pub fn info(&self) -> serde_json::Value {
-        serde_json::json!({"name":"KINO","version":env!("CARGO_PKG_VERSION"),"adapterName":self.gpu.adapter_info.name,"backend":format!("{:?}",self.gpu.adapter_info.backend),"encoders":self.encoders,"cacheHits":self.codec.cache_hits,"decodedFrames":self.codec.decoded_frames})
+        serde_json::json!({"name":"KINO","version":env!("CARGO_PKG_VERSION"),"adapters":self.gpu.adapters,"selectedAdapter":self.gpu.adapters[self.gpu.selected_adapter],"selectedEncoder":self.encoders.first(),"adapterName":self.gpu.adapter_info.name,"backend":format!("{:?}",self.gpu.adapter_info.backend),"encoders":self.encoders,"cacheHits":self.codec.cache_hits,"decodedFrames":self.codec.decoded_frames,"decoderSpawns":self.codec.decoder_spawns})
     }
     pub fn frame(
         &mut self,
@@ -90,6 +97,7 @@ impl Engine {
                     img
                 }
             } else {
+                self.codec.clip_scope = l.clip_id.clone();
                 self.codec.decode_frame(&path, l.source_time_ms, (w, h))?
             };
             images.push(img);

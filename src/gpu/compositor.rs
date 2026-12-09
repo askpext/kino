@@ -46,6 +46,8 @@ pub struct Gpu {
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
     pub adapter_info: wgpu::AdapterInfo,
+    pub adapters: Vec<serde_json::Value>,
+    pub selected_adapter: usize,
     pipeline: wgpu::RenderPipeline,
     sampler: wgpu::Sampler,
     textures: HashMap<String, CachedTexture>,
@@ -54,25 +56,63 @@ pub struct Gpu {
 }
 impl Gpu {
     pub fn new() -> Result<Self> {
+        Self::with_selection(None)
+    }
+    pub fn with_selection(selection: Option<&str>) -> Result<Self> {
         pollster::block_on(async {
             let instance = wgpu::Instance::new(
                 wgpu::InstanceDescriptor::new_without_display_handle_from_env(),
             );
-            let mut adapter = instance
-                .request_adapter(&wgpu::RequestAdapterOptions {
-                    power_preference: wgpu::PowerPreference::HighPerformance,
-                    ..Default::default()
-                })
-                .await;
-            if adapter.is_err() {
-                adapter = instance
+            let mut detected = super::enumerate(&instance).await;
+            if detected.is_empty() {
+                let mut a = instance
                     .request_adapter(&wgpu::RequestAdapterOptions {
-                        force_fallback_adapter: true,
+                        power_preference: wgpu::PowerPreference::HighPerformance,
                         ..Default::default()
                     })
                     .await;
+                if a.is_err() {
+                    a = instance
+                        .request_adapter(&wgpu::RequestAdapterOptions {
+                            force_fallback_adapter: true,
+                            ..Default::default()
+                        })
+                        .await;
+                }
+                detected.push(a?);
             }
-            let adapter = adapter?;
+            let adapters = detected
+                .iter()
+                .enumerate()
+                .map(|(n, a)| super::adapter_json(n, &a.get_info()))
+                .collect();
+            let env = std::env::var("KINO_GPU").ok();
+            let selection = selection.or(env.as_deref());
+            let selected_adapter = if let Some(s) = selection {
+                if let Ok(n) = s.parse::<usize>() {
+                    anyhow::ensure!(n < detected.len(), "GPU index {n} is out of range");
+                    n
+                } else {
+                    let matches: Vec<_> = detected
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, a)| {
+                            a.get_info().name.to_lowercase().contains(&s.to_lowercase())
+                        })
+                        .map(|(n, _)| n)
+                        .collect();
+                    anyhow::ensure!(!matches.is_empty(), "No GPU matches {s}");
+                    *matches
+                        .iter()
+                        .min_by_key(|&&n| super::rank(&detected[n].get_info()))
+                        .unwrap()
+                }
+            } else {
+                (0..detected.len())
+                    .min_by_key(|&n| super::rank(&detected[n].get_info()))
+                    .unwrap()
+            };
+            let adapter = detected.remove(selected_adapter);
             let adapter_info = adapter.get_info();
             let (device, queue) = adapter
                 .request_device(&wgpu::DeviceDescriptor {
@@ -119,6 +159,8 @@ impl Gpu {
                 device,
                 queue,
                 adapter_info,
+                adapters,
+                selected_adapter,
                 pipeline,
                 sampler,
                 textures: HashMap::new(),

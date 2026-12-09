@@ -106,7 +106,14 @@ fn image_result(
     Ok(result)
 }
 pub fn serve(font: Option<&Path>) -> anyhow::Result<()> {
-    let mut engine = Engine::new(font)?;
+    serve_with_options(font, None, None)
+}
+pub fn serve_with_options(
+    font: Option<&Path>,
+    gpu: Option<&str>,
+    encoder: Option<&str>,
+) -> anyhow::Result<()> {
+    let mut engine = Engine::with_options(font, gpu, encoder)?;
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();
     let mut output = stdout.lock();

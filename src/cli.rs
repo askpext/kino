@@ -12,11 +12,16 @@ pub struct Args {
     pub json: bool,
     #[arg(long, global = true)]
     pub font: Option<PathBuf>,
+    #[arg(long, global = true)]
+    pub gpu: Option<String>,
+    #[arg(long, global = true, default_value = "auto")]
+    pub encoder: String,
     #[command(subcommand)]
     pub command: Command,
 }
 #[derive(Subcommand)]
 pub enum Command {
+    Devices,
     Serve,
     Render {
         timeline: PathBuf,
@@ -71,8 +76,16 @@ pub enum Command {
 pub fn run() -> anyhow::Result<bool> {
     let args = Args::parse();
     match args.command {
+        Command::Devices => {
+            println!("{}", crate::gpu::devices());
+            Ok(true)
+        }
         Command::Serve => {
-            if let Err(e) = crate::rpc::serve(args.font.as_deref()) {
+            if let Err(e) = crate::rpc::serve_with_options(
+                args.font.as_deref(),
+                args.gpu.as_deref(),
+                Some(&args.encoder),
+            ) {
                 eprintln!(
                     "{}",
                     serde_json::json!({"error":{"message":format!("{e:#}")}})
@@ -88,7 +101,11 @@ pub fn run() -> anyhow::Result<bool> {
         } => {
             let t = Timeline::load(timeline)?;
             t.ensure_valid()?;
-            let mut engine = Engine::new(args.font.as_deref())?;
+            let mut engine = Engine::with_options(
+                args.font.as_deref(),
+                args.gpu.as_deref(),
+                Some(&args.encoder),
+            )?;
             let report = crate::render::render(
                 &mut engine,
                 &t,
@@ -121,7 +138,11 @@ pub fn run() -> anyhow::Result<bool> {
         } => {
             let t = Timeline::load(timeline)?;
             t.ensure_valid()?;
-            let mut engine = Engine::new(args.font.as_deref())?;
+            let mut engine = Engine::with_options(
+                args.font.as_deref(),
+                args.gpu.as_deref(),
+                Some(&args.encoder),
+            )?;
             let now = std::time::Instant::now();
             let img = engine.frame(&t, at, scale, hud)?;
             img.save(&output)?;
@@ -143,7 +164,11 @@ pub fn run() -> anyhow::Result<bool> {
         } => {
             let t = Timeline::load(timeline)?;
             t.ensure_valid()?;
-            let mut engine = Engine::new(args.font.as_deref())?;
+            let mut engine = Engine::with_options(
+                args.font.as_deref(),
+                args.gpu.as_deref(),
+                Some(&args.encoder),
+            )?;
             let now = std::time::Instant::now();
             let img = engine.contact_sheet(
                 &t,

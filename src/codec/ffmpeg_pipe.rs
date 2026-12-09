@@ -83,44 +83,60 @@ pub struct FfmpegBackend {
     tick: u64,
     pub cache_hits: u64,
     pub decoded_frames: u64,
+    pub decoder_spawns: u64,
+    pub clip_scope: String,
 }
 impl FfmpegBackend {
     pub fn new() -> Self {
         Self::default()
     }
     pub fn available_encoders() -> Result<Vec<String>> {
-        let list = checked(ffmpeg().args(["-v", "error", "-encoders"]).output()?)?;
-        let text = String::from_utf8_lossy(&list.stdout);
+        Self::select_encoders("auto")
+    }
+    pub fn select_encoders(selection: &str) -> Result<Vec<String>> {
+        let candidates: Vec<&str> = match selection {
+            "auto" => vec![
+                "h264_nvenc",
+                "h264_videotoolbox",
+                "h264_amf",
+                "h264_qsv",
+                "libx264",
+            ],
+            "nvenc" | "h264_nvenc" => vec!["h264_nvenc"],
+            "videotoolbox" | "h264_videotoolbox" => vec!["h264_videotoolbox"],
+            "amf" | "h264_amf" => vec!["h264_amf"],
+            "qsv" | "h264_qsv" => vec!["h264_qsv"],
+            "libx264" => vec!["libx264"],
+            _ => anyhow::bail!("Unknown encoder override {selection}"),
+        };
         let mut found = vec![];
-        for name in ["h264_nvenc", "h264_videotoolbox", "libx264"] {
-            if text.contains(name) {
-                let o = ffmpeg()
-                    .args([
-                        "-v",
-                        "error",
-                        "-f",
-                        "lavfi",
-                        "-i",
-                        "color=s=64x64:r=30:d=0.04",
-                        "-frames:v",
-                        "1",
-                        "-c:v",
-                        name,
-                        "-threads",
-                        "1",
-                        "-f",
-                        "null",
-                        "-",
-                    ])
-                    .output()?;
-                if o.status.success() {
-                    found.push(name.to_owned());
-                }
+        for name in candidates {
+            let o = ffmpeg()
+                .args([
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "color=s=64x64:r=30:d=0.067",
+                    "-frames:v",
+                    "2",
+                    "-c:v",
+                    name,
+                    "-threads",
+                    "1",
+                    "-f",
+                    "null",
+                    "-",
+                ])
+                .output()?;
+            if o.status.success() {
+                found.push(name.to_owned());
             }
         }
         anyhow::ensure!(
             !found.is_empty(),
-            "No usable H.264 encoder; install FFmpeg with libx264"
+            "No usable encoder for {selection}; every candidate failed a real two-frame encode"
         );
         Ok(found)
     }
@@ -151,7 +167,7 @@ impl VideoDecoder for FfmpegBackend {
             .min(1.0);
         let w = (sw as f64 * fit).round().max(1.0) as u32;
         let h = (sh as f64 * fit).round().max(1.0) as u32;
-        let worker_key = format!("{fp}:{w}x{h}");
+        let worker_key = format!("{fp}:{w}x{h}:{}", self.clip_scope);
         let key = format!("{worker_key}:{index}");
         self.tick += 1;
         if let Some(c) = self.frames.get_mut(&key) {
@@ -164,6 +180,7 @@ impl VideoDecoder for FfmpegBackend {
             .get(&worker_key)
             .is_none_or(|s| index < s.next || index - s.next > rate.ceil() as u64);
         if restart {
+            self.decoder_spawns += 1;
             self.workers.remove(&worker_key);
             if self.workers.len() >= 8 {
                 let k = self.workers.keys().next().unwrap().clone();
