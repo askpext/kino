@@ -9,4 +9,5 @@ pub mod gpu;
 pub mod render;
 pub mod rpc;
 pub mod schema;
+pub mod svg;
 pub mod text;

@@ -3,6 +3,8 @@ use serde::Serialize;
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Layer {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub svg_markup: Option<String>,
     pub clip_id: String,
     pub asset_id: String,
     pub source_time_ms: u64,
@@ -66,6 +68,7 @@ pub fn evaluate(t: &Timeline, ms: u64) -> FramePlan {
             })
             .unwrap_or(1.0);
         layers.push(Layer {
+            svg_markup: c.svg_markup.clone(),
             clip_id: c.id.clone(),
             asset_id: c.asset_id.clone(),
             source_time_ms: c.source_in_ms + (elapsed as f64 * c.speed).floor() as u64,

@@ -1,7 +1,7 @@
 use crate::{dag, schema::Timeline};
 use serde::Serialize;
 use std::path::PathBuf;
-pub const SHADER_VERSION: &str = "kino-composite-v1.0";
+pub const SHADER_VERSION: &str = "kino-composite-v0.2-pts-svg";
 pub fn default_dir() -> PathBuf {
     std::env::temp_dir().join("kino-cache")
 }
@@ -34,6 +34,10 @@ pub fn chunk_hash(t: &Timeline, index: u64) -> anyhow::Result<String> {
     }
     for id in assets {
         if let Some(a) = t.assets.iter().find(|a| a.id == id) {
+            if let Some(markup) = &a.svg_markup {
+                h.update(markup.as_bytes());
+                continue;
+            }
             let path = t.asset_path(a);
             let meta = std::fs::metadata(&path)?;
             h.update(id.as_bytes());

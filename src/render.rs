@@ -60,6 +60,9 @@ pub fn render(
         std::fs::create_dir_all(parent)?;
     }
     for a in &t.assets {
+        if a.svg_markup.is_some() {
+            continue;
+        }
         anyhow::ensure!(
             std::fs::canonicalize(t.asset_path(a))? != output
                 && std::fs::canonicalize(t.asset_path(a))?

@@ -70,13 +70,17 @@ pub enum AssetKind {
     Video,
     Image,
     Audio,
+    Svg,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Asset {
     pub id: String,
+    #[serde(default)]
     pub path: PathBuf,
     pub kind: AssetKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub svg_markup: Option<String>,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -216,7 +220,10 @@ pub struct Transition {
 pub struct Clip {
     pub id: String,
     pub track_id: String,
+    #[serde(default)]
     pub asset_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub svg_markup: Option<String>,
     pub timeline_start_ms: u64,
     pub source_in_ms: u64,
     pub source_out_ms: u64,
@@ -448,7 +455,16 @@ impl Timeline {
             }
         }
         for a in &self.assets {
-            if !self.asset_path(a).is_file() {
+            if a.svg_markup.is_some() && a.kind != AssetKind::Svg {
+                add(
+                    None,
+                    "svg",
+                    "assets.svgMarkup",
+                    "Inline markup requires kind svg",
+                    "Set kind to svg",
+                );
+            }
+            if a.svg_markup.is_none() && !self.asset_path(a).is_file() {
                 add(
                     None,
                     "missingAsset",
@@ -461,7 +477,7 @@ impl Timeline {
         for c in &self.clips {
             let asset = self.assets.iter().find(|a| a.id == c.asset_id);
             let track = self.tracks.iter().find(|a| a.id == c.track_id);
-            if asset.is_none() {
+            if asset.is_none() && c.svg_markup.is_none() {
                 add(
                     Some(&c.id),
                     "assetRef",

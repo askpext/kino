@@ -14,6 +14,7 @@ pub struct Engine {
     images: HashMap<String, Arc<RgbaImage>>,
     pub encoders: Vec<String>,
     pub font_key: String,
+    pub svg: crate::svg::SvgRenderer,
 }
 impl Engine {
     pub fn new(font: Option<&Path>) -> anyhow::Result<Self> {
@@ -25,6 +26,7 @@ impl Engine {
         encoder: Option<&str>,
     ) -> anyhow::Result<Self> {
         Ok(Self {
+            svg: Default::default(),
             gpu: Gpu::with_selection(gpu)?,
             codec: FfmpegBackend::new(),
             text: TextRenderer::new(font)?,
@@ -69,13 +71,24 @@ impl Engine {
         let plan = dag::evaluate(t, at);
         let mut images = vec![];
         for l in &plan.layers {
+            if let Some(markup) = &l.svg_markup {
+                images.push(self.svg.rasterize(markup, (w, h), l.scale)?);
+                continue;
+            }
             let a = t
                 .assets
                 .iter()
                 .find(|a| a.id == l.asset_id)
                 .ok_or_else(|| anyhow::anyhow!("Missing asset {}", l.asset_id))?;
             let path = t.asset_path(a);
-            let img = if a.kind == AssetKind::Image {
+            let img = if a.kind == AssetKind::Svg {
+                let markup = if let Some(s) = &a.svg_markup {
+                    s.clone()
+                } else {
+                    std::fs::read_to_string(&path)?
+                };
+                self.svg.rasterize(&markup, (w, h), l.scale)?
+            } else if a.kind == AssetKind::Image {
                 let meta = std::fs::metadata(&path)?;
                 let key = format!(
                     "{}:{:?}:{}:{w}:{h}",
