@@ -1,0 +1,258 @@
+use crate::{dag::ActiveCaption, schema::color};
+use cosmic_text::{
+    Align, Attrs, Buffer, Color, Family, FontSystem, Metrics, Shaping, SwashCache, Weight,
+};
+use image::RgbaImage;
+use std::path::Path;
+pub struct TextRenderer {
+    fonts: FontSystem,
+    swash: SwashCache,
+}
+impl TextRenderer {
+    pub fn new(custom_font: Option<&Path>) -> anyhow::Result<Self> {
+        let mut fonts = FontSystem::new();
+        fonts
+            .db_mut()
+            .load_font_data(include_bytes!("../assets/fonts/NotoSans-Regular.ttf").to_vec());
+        fonts.db_mut().set_sans_serif_family("Noto Sans");
+        if let Some(p) = custom_font {
+            let before = fonts.db().faces().count();
+            fonts.db_mut().load_font_file(p)?;
+            anyhow::ensure!(
+                fonts.db().faces().count() > before,
+                "No usable font in {}",
+                p.display()
+            );
+            let family = fonts
+                .db()
+                .faces()
+                .last()
+                .and_then(|f| f.families.first())
+                .map(|f| f.0.clone());
+            if let Some(f) = family {
+                fonts.db_mut().set_sans_serif_family(f);
+            }
+        }
+        Ok(Self {
+            fonts,
+            swash: SwashCache::new(),
+        })
+    }
+    pub fn rasterize(
+        &mut self,
+        width: u32,
+        height: u32,
+        captions: &[ActiveCaption],
+        hud: Option<(u64, u32)>,
+    ) -> anyhow::Result<RgbaImage> {
+        let mut pix = tiny_skia::Pixmap::new(width, height)
+            .ok_or_else(|| anyhow::anyhow!("Invalid caption surface size"))?;
+        for c in captions {
+            let size = (height as f32 * 0.055).max(9.0);
+            let line = size * 1.3;
+            let safe = width as f32 * 0.8;
+            let mut buffer = Buffer::new(&mut self.fonts, Metrics::new(size, line));
+            buffer.set_size(Some(safe), None);
+            let attrs = Attrs::new().family(Family::SansSerif).weight(Weight::BOLD);
+            if c.caption.style == "word-highlight" && !c.caption.words.is_empty() {
+                let accent = color(&c.caption.accent_color).unwrap_or([255, 46, 136, 255]);
+                let words: Vec<String> = c
+                    .caption
+                    .words
+                    .iter()
+                    .map(|w| format!("{} ", w.word))
+                    .collect();
+                buffer.set_rich_text(
+                    words.iter().enumerate().map(|(i, w)| {
+                        (
+                            w.as_str(),
+                            attrs.clone().color(if Some(i) == c.active_word {
+                                Color::rgba(accent[0], accent[1], accent[2], accent[3])
+                            } else {
+                                Color::rgb(255, 255, 255)
+                            }),
+                        )
+                    }),
+                    &attrs,
+                    Shaping::Advanced,
+                    Some(Align::Center),
+                );
+            } else {
+                buffer.set_text(
+                    &c.caption.text,
+                    &attrs,
+                    Shaping::Advanced,
+                    Some(Align::Center),
+                );
+            }
+            buffer.shape_until_scroll(&mut self.fonts, false);
+            let lines = buffer.layout_runs().count().max(1);
+            let text_h = lines as f32 * line;
+            let y = match c.caption.position.as_str() {
+                "top" => height as f32 * 0.1,
+                "center" => (height as f32 - text_h) * 0.5,
+                _ => height as f32 * 0.9 - text_h,
+            };
+            let x = width as f32 * 0.1;
+            if c.caption.style == "bold-box" || c.caption.style == "word-highlight" {
+                let maxw = buffer
+                    .layout_runs()
+                    .map(|r| r.line_w)
+                    .fold(0.0_f32, f32::max);
+                pill(
+                    &mut pix,
+                    (width as f32 - maxw) * 0.5 - size * 0.35,
+                    y - size * 0.15,
+                    maxw + size * 0.7,
+                    text_h + size * 0.3,
+                    [8, 8, 12, 230],
+                );
+            }
+            if c.caption.style == "minimal" {
+                draw(
+                    &mut pix,
+                    &mut buffer,
+                    &mut self.fonts,
+                    &mut self.swash,
+                    x + 1.5,
+                    y + 1.5,
+                    Color::rgba(0, 0, 0, 220),
+                );
+            }
+            draw(
+                &mut pix,
+                &mut buffer,
+                &mut self.fonts,
+                &mut self.swash,
+                x,
+                y,
+                Color::rgb(255, 255, 255),
+            );
+        }
+        if let Some((ms, fps)) = hud {
+            let mut paint = tiny_skia::Paint::default();
+            paint.set_color_rgba8(0, 220, 170, 160);
+            for (x, y, w, h) in [
+                (
+                    width as f32 * 0.1,
+                    height as f32 * 0.1,
+                    width as f32 * 0.8,
+                    1.0,
+                ),
+                (
+                    width as f32 * 0.1,
+                    height as f32 * 0.9,
+                    width as f32 * 0.8,
+                    1.0,
+                ),
+                (
+                    width as f32 * 0.1,
+                    height as f32 * 0.1,
+                    1.0,
+                    height as f32 * 0.8,
+                ),
+                (
+                    width as f32 * 0.9,
+                    height as f32 * 0.1,
+                    1.0,
+                    height as f32 * 0.8,
+                ),
+            ] {
+                if let Some(r) = tiny_skia::Rect::from_xywh(x, y, w, h) {
+                    pix.fill_rect(r, &paint, Default::default(), None);
+                }
+            }
+            let label = format!(
+                "{:02}:{:02}:{:02}.{:03}  F{}",
+                ms / 3600000,
+                ms / 60000 % 60,
+                ms / 1000 % 60,
+                ms % 1000,
+                ms * fps as u64 / 1000
+            );
+            let size = (height as f32 * 0.035).max(10.0);
+            let mut b = Buffer::new(&mut self.fonts, Metrics::new(size, size * 1.4));
+            b.set_size(Some(width as f32), None);
+            b.set_text(
+                &label,
+                &Attrs::new().family(Family::SansSerif),
+                Shaping::Advanced,
+                None,
+            );
+            pill(
+                &mut pix,
+                2.0,
+                2.0,
+                (label.len() as f32 * size * 0.65).min(width as f32 - 4.0),
+                size * 1.5,
+                [0, 0, 0, 210],
+            );
+            draw(
+                &mut pix,
+                &mut b,
+                &mut self.fonts,
+                &mut self.swash,
+                5.0,
+                3.0,
+                Color::rgb(255, 255, 255),
+            );
+        }
+        // tiny-skia stores premultiplied RGBA; wgpu uses straight alpha textures.
+        let mut raw = pix.take();
+        for p in raw.chunks_exact_mut(4) {
+            if p[3] > 0 {
+                for i in 0..3 {
+                    p[i] = (p[i] as u32 * 255 / p[3] as u32).min(255) as u8;
+                }
+            }
+        }
+        Ok(RgbaImage::from_raw(width, height, raw).unwrap())
+    }
+}
+fn draw(
+    pix: &mut tiny_skia::Pixmap,
+    b: &mut Buffer,
+    fonts: &mut FontSystem,
+    swash: &mut SwashCache,
+    x: f32,
+    y: f32,
+    color: Color,
+) {
+    b.draw(fonts, swash, color, |dx, dy, w, h, c| {
+        let mut paint = tiny_skia::Paint::default();
+        paint.set_color_rgba8(c.r(), c.g(), c.b(), c.a());
+        if let Some(r) = tiny_skia::Rect::from_xywh(
+            x.round() + dx as f32,
+            y.round() + dy as f32,
+            w as f32,
+            h as f32,
+        ) {
+            pix.fill_rect(r, &paint, Default::default(), None);
+        }
+    });
+}
+fn pill(pix: &mut tiny_skia::Pixmap, x: f32, y: f32, w: f32, h: f32, rgba: [u8; 4]) {
+    let r = (h * 0.18).min(w * 0.5);
+    let mut path = tiny_skia::PathBuilder::new();
+    path.move_to(x + r, y);
+    path.line_to(x + w - r, y);
+    path.quad_to(x + w, y, x + w, y + r);
+    path.line_to(x + w, y + h - r);
+    path.quad_to(x + w, y + h, x + w - r, y + h);
+    path.line_to(x + r, y + h);
+    path.quad_to(x, y + h, x, y + h - r);
+    path.line_to(x, y + r);
+    path.quad_to(x, y, x + r, y);
+    path.close();
+    let mut paint = tiny_skia::Paint::default();
+    paint.set_color_rgba8(rgba[0], rgba[1], rgba[2], rgba[3]);
+    if let Some(path) = path.finish() {
+        pix.fill_path(
+            &path,
+            &paint,
+            tiny_skia::FillRule::Winding,
+            Default::default(),
+            None,
+        );
+    }
+}

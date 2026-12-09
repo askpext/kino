@@ -16,6 +16,8 @@ pub fn chunk_hash(t: &Timeline, index: u64) -> anyhow::Result<String> {
     anyhow::ensure!(fps > 0, "fps must be positive");
     let mut h = blake3::Hasher::new();
     h.update(SHADER_VERSION.as_bytes());
+    h.update(include_bytes!("gpu/shaders/composite.wgsl"));
+    h.update(blake3::hash(include_bytes!("../assets/fonts/NotoSans-Regular.ttf")).as_bytes());
     h.update(&serde_json::to_vec(&t.canvas)?);
     let mut assets = std::collections::BTreeSet::new();
     for frame in index * fps * 2..((index + 1) * fps * 2).min(total_frames(t)) {

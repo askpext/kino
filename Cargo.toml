@@ -3,6 +3,12 @@ name = "kino"
 version = "0.1.0"
 edition = "2024"
 
+[profile.dev]
+debug = 0
+
+[profile.test]
+debug = 0
+
 [dependencies]
 anyhow = "1.0.105"
 base64 = "0.23.1"
