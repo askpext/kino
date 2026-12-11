@@ -17,7 +17,7 @@ fn headless_composite_rounded_pip_caption_and_hud() -> anyhow::Result<()> {
     assert_eq!(plain.get_pixel(80, 45)[3], 0);
     assert!(plain.get_pixel(160, 90)[0] > 250);
     assert_eq!(plain.get_pixel(160, 90)[3], 255);
-    let caption: ActiveCaption = ActiveCaption {
+    let caption: ActiveCaption = ActiveCaption {motion:Default::default(),
         caption: serde_json::from_value(
             serde_json::json!({"id":"cap","startMs":0,"endMs":1000,"text":"GPU caption"}),
         )?,

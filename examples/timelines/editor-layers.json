@@ -1,0 +1,134 @@
+{
+  "schemaVersion": 1,
+  "canvas": {
+    "width": 640,
+    "height": 360,
+    "fps": 29.97
+  },
+  "audio": {
+    "normalizeMix": false
+  },
+  "assets": [
+    {
+      "id": "background",
+      "kind": "svg",
+      "svgMarkup": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"640\" height=\"360\"><rect width=\"640\" height=\"360\" fill=\"#151515\"/><path d=\"M0 180H640M320 0V360\" stroke=\"#333\"/></svg>"
+    },
+    {
+      "id": "card",
+      "kind": "svg",
+      "svgMarkup": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"640\" height=\"360\"><rect width=\"640\" height=\"360\" fill=\"#00ff00\"/><rect x=\"140\" y=\"60\" width=\"360\" height=\"240\" rx=\"16\" fill=\"#efefef\"/><path d=\"M240 180H400M320 100V260\" stroke=\"#111\" stroke-width=\"8\"/></svg>"
+    }
+  ],
+  "tracks": [
+    {
+      "id": "V1",
+      "kind": "video"
+    },
+    {
+      "id": "V2",
+      "kind": "overlay",
+      "zIndex": 1
+    }
+  ],
+  "clips": [
+    {
+      "id": "background",
+      "assetId": "background",
+      "trackId": "V1",
+      "timelineStartMs": 0,
+      "sourceInMs": 0,
+      "sourceOutMs": 2000,
+      "volume": 0
+    },
+    {
+      "id": "card",
+      "assetId": "card",
+      "trackId": "V2",
+      "timelineStartMs": 0,
+      "sourceInMs": 0,
+      "sourceOutMs": 2000,
+      "volume": 0,
+      "viewport": {
+        "width": 1,
+        "height": 1,
+        "anchorX": 0.5,
+        "anchorY": 0.5,
+        "fit": "contain",
+        "scale": 0.8
+      },
+      "animation": {
+        "enter": "soft-pop",
+        "exit": "fade",
+        "inMs": 400,
+        "outMs": 300
+      },
+      "keyframes": [
+        {
+          "timeMs": 0,
+          "x": 0.35,
+          "y": 0.45,
+          "scale": 0.65,
+          "rotation": -5,
+          "opacity": 1,
+          "crop": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "easing": "ease-in-out"
+        },
+        {
+          "timeMs": 2000,
+          "x": 0.65,
+          "y": 0.45,
+          "scale": 0.85,
+          "rotation": 5,
+          "opacity": 1,
+          "crop": [
+            0,
+            0,
+            0,
+            0
+          ]
+        }
+      ],
+      "mask": {
+        "kind": "rectangle",
+        "x": 0.5,
+        "y": 0.5,
+        "width": 0.9,
+        "height": 0.9,
+        "feather": 0.02,
+        "invert": false
+      },
+      "chromaKey": {
+        "color": "#00ff00",
+        "tolerance": 0.18,
+        "softness": 0.1,
+        "spill": 0.7
+      }
+    }
+  ],
+  "captions": [
+    {
+      "id": "title",
+      "startMs": 0,
+      "endMs": 2000,
+      "text": "Edit with Kino",
+      "style": "bold-box",
+      "position": "bottom",
+      "x": 0.5,
+      "y": 0.85,
+      "fontSize": 60,
+      "maxWidth": 0.8,
+      "animation": {
+        "enter": "rise",
+        "exit": "fade",
+        "inMs": 350,
+        "outMs": 200
+      }
+    }
+  ]
+}

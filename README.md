@@ -101,11 +101,11 @@ word timings, and synthetic audio containing a one-second silence gap.
 * All timestamps are unsigned integer milliseconds. Active intervals are
   `[startMs, endMs)`; clip duration is `ceil((sourceOutMs-sourceInMs)/speed)`.
   Asset paths resolve relative to the timeline file, not the caller's directory.
-* Canvas dimensions are 1..8192; fps is an integer 1..240. H.264 export requires
+* Canvas dimensions are 1..8192; fps is a finite number 1..240 (including 29.97). H.264 export requires
   even dimensions. Frame timestamps use `floor(frameIndex*1000/fps)`.
 * Tracks are `video`, `overlay`, `audio`, or `caption`. Visual clips sort by
-  `zIndex`, then `clipId` for deterministic ties. Same-track video overlaps are
-  errors; use overlay tracks for overlapping layers. `muted` suppresses audio.
+  `zIndex`, then `clipId` for deterministic ties. Same-track video overlaps require an explicit incoming `dissolve`; arbitrary
+  and triple overlaps are errors. Overlay tracks can overlap freely. `muted` suppresses audio.
   Captions are global overlays above visual clips; T1 is reserved for client
   organization and does not control their ordering or visibility.
 * `x`/`y` are normalized canvas centers (defaults 0.5/0.5). `scale` multiplies
@@ -114,9 +114,9 @@ word timings, and synthetic audio containing a one-second silence gap.
   `ease-in`, `ease-out`, `ease-in-out`, `ease-out-cubic`, or endpoint-normalized
   critically damped `spring`. Clip speed supports 0.05..16.
 * Styles: `cornerRadiusPx` in canvas pixels; `brightness` -1..1, `contrast` and
-  `saturation` 0..10 (defaults 0, 1, 1). `transitionIn` supports `crossfade`
-  with `durationMs`, fading the incoming layer over layers beneath it. Place
-  incoming media on an overlay track to dissolve two overlapping sources.
+  `saturation` 0..10 (defaults 0, 1, 1). `transitionIn` supports `crossfade` and `dissolve`
+  with `durationMs`, fading the incoming layer over layers beneath it. An
+  incoming `dissolve` permits a bounded overlap with one previous same-track clip.
 * Captions use `bold-box`, `minimal`, or `word-highlight`, with `top`, `center`,
   or `bottom` positioning and 10% safe margins. `accentColor` is `#RRGGBB` or
   `#RRGGBBAA`. `words[]` supplies ordered, nonoverlapping absolute timeline
@@ -170,7 +170,7 @@ a timeline file path or an inline timeline object. Inline assets resolve against
 | `frame.render` | `{timeline, atMs, scale?, hud?, outputPath?, format?}` |
 | `frame.contact_sheet` | `{timeline, fromMs?, toMs?, count?, cols?, scale?, hud?, outputPath?}` |
 | `media.analyze` | `{mediaPath, noiseDb?, minSilenceMs?}` |
-| `render.start` | `{timeline, outputPath, cacheDir?}` |
+| `render.start` | `{timeline, outputPath, cacheDir?, crf?}` |
 
 Frame methods return `{width, height, renderMs, outputPath}` when a destination
 is supplied. Otherwise they return `pngBase64`, or `rgbaBase64` for `format:
@@ -221,7 +221,7 @@ with subprocess.Popen(["kino", "serve"], stdin=subprocess.PIPE,
 
 ## Incremental rendering and limits
 
-Chunks contain exactly `2*fps` frames, except the final partial chunk. Keys cover
+Chunks contain `2*round(fps)` frames (approximately two seconds), except the final partial chunk. Keys cover
 canvas settings, every visual FramePlan in that chunk, sampled asset size/mtime
 and path, shader contents/version, font fingerprint, and encoder profile. An edit
 to a caption active only at 3500ms keeps chunk 0 and invalidates chunk 1. Edits
@@ -309,9 +309,9 @@ filters, plus PNG support. Those are benchmark-baseline requirements, not native
 Rust build dependencies.
 
 Recorded release run: the 60s 1080p caption edit reused **29/30 chunks**, taking
-**17.13s versus 102.58s cold (5.99×)**. Sequential preview p50 was **8.66ms**;
+**17.13s versus 102.58s cold (5.99Ã—)**. Sequential preview p50 was **8.66ms**;
 the prepared four-layer ceiling was **75.28 FPS**. Sampled KINO peak RSS ranged
-from **290–353 MiB** across 10/60/300s. FFmpeg had better random-preview p95 and
+from **290â€“353 MiB** across 10/60/300s. FFmpeg had better random-preview p95 and
 sequential p99 in this run; cold export times were close. These are single-machine
 results on Ryzen 5 5500H / integrated AMD Vulkan / libx264, not general guarantees.
 
@@ -333,3 +333,37 @@ then rerun without that environment variable before committing.
 One initial debug visual test aborted on a native memory precondition and did
 not reproduce in subsequent stress reruns or the accumulated suite. The cause
 is unconfirmed and is retained in the benchmark verification notes.
+
+## Editor timeline extensions
+
+Optional fields add reusable editing primitives while existing timelines keep
+working. See [the field guide](docs/editor-timeline.md) and the self-contained
+[example timeline](examples/timelines/editor-layers.json).
+
+```sh
+kino validate examples/timelines/editor-layers.json --json
+kino frame examples/timelines/editor-layers.json --at 600 -o frame.png
+kino render examples/timelines/editor-layers.json -o out.mp4 --cache-dir .kino-cache
+```
+
+These extensions cover contain/cover viewports, crop, transform keyframes and
+sliced easing intervals, entrance/exit animation for layers and captions,
+feathered/inverted masks, chroma key with spill removal, free caption placement,
+fractional FPS, visual source-speed curves, source-clock offsets for preview
+proxies, optional mix normalization, fade-out, and bounded same-track dissolves.
+`render.start` accepts optional `crf` from 12 to 35; quality participates in cache
+keys. Windows codec children run without console windows. Final intermediates
+stay under the requested cache, including cross-volume publication.
+
+Speed curves and proxy offsets are **visual source-clock features**. Video/audio
+clips using them must have `volume: 0`; supply independently retimed audio as a
+separate audio asset. Validation reports `preparedAudioRequired` rather than
+silently playing constant-rate audio against variable-rate video. Existing
+constant-speed native audio mixing remains unchanged and changes pitch when
+resampling. Proxy generation, speech ducking, Rubber Band audio preparation,
+recording, UI and application history remain client responsibilities.
+
+The engine changes were exercised in Cheese Quesadilla and ported from its
+vendored Kino. Direct Rust tests cover standalone behavior; no editor or Node
+runtime is required. VFR detection samples sorted packet presentation timestamps
+rather than decoding an eight-second high-resolution sample.

@@ -8,8 +8,19 @@ struct Params {
     canvas: [f32; 4],
     pose: [f32; 4],
     grade: [f32; 4],
+    uv_rect: [f32; 4],
+    mask_rect: [f32; 4],
+    mask_params: [f32; 4],
+    key_color: [f32; 4],
+    key_params: [f32; 4],
 }
 pub struct LayerInput<'a> {
+    pub size: Option<(f32, f32)>,
+    pub uv_rect: [f32; 4],
+    pub mask_rect: [f32; 4],
+    pub mask_params: [f32; 4],
+    pub key_color: [f32; 4],
+    pub key_params: [f32; 4],
     pub image: &'a RgbaImage,
     pub x: f32,
     pub y: f32,
@@ -24,6 +35,12 @@ pub struct LayerInput<'a> {
 impl<'a> LayerInput<'a> {
     pub fn plain(image: &'a RgbaImage) -> Self {
         Self {
+            size: None,
+            uv_rect: [0., 0., 1., 1.],
+            mask_rect: [0.5, 0.5, 1., 1.],
+            mask_params: [0.; 4],
+            key_color: [0.; 4],
+            key_params: [0.; 4],
             image,
             x: 0.5,
             y: 0.5,
@@ -247,8 +264,8 @@ impl Gpu {
                 canvas: [
                     width as f32,
                     height as f32,
-                    l.image.width() as f32 * fit,
-                    l.image.height() as f32 * fit,
+                    l.size.map_or(l.image.width() as f32 * fit, |s| s.0),
+                    l.size.map_or(l.image.height() as f32 * fit, |s| s.1),
                 ],
                 pose: [
                     l.x * width as f32,
@@ -257,6 +274,11 @@ impl Gpu {
                     l.opacity,
                 ],
                 grade: [l.radius, l.brightness, l.contrast, l.saturation],
+                uv_rect: l.uv_rect,
+                mask_rect: l.mask_rect,
+                mask_params: l.mask_params,
+                key_color: l.key_color,
+                key_params: l.key_params,
             };
             let uniform = self
                 .device

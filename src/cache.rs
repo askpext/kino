@@ -1,23 +1,21 @@
 use crate::{dag, schema::Timeline};
 use serde::Serialize;
 use std::path::PathBuf;
-pub const SHADER_VERSION: &str = "kino-composite-v0.2-pts-svg";
+pub const SHADER_VERSION: &str = "kino-composite-v0.3-editor-effects-v1";
 pub fn default_dir() -> PathBuf {
     std::env::temp_dir().join("kino-cache")
 }
 pub fn total_frames(t: &Timeline) -> u64 {
-    (t.duration_ms() as u128 * t.canvas.fps as u128)
-        .div_ceil(1000)
-        .min(u64::MAX as u128) as u64
+    (t.duration_ms() as f64 * t.canvas.fps / 1000.).ceil() as u64
 }
-pub fn frame_timestamp(frame: u64, fps: u32) -> u64 {
-    ((frame as u128 * 1000) / fps.max(1) as u128).min(u64::MAX as u128) as u64
+pub fn frame_timestamp(frame: u64, fps: impl Into<f64>) -> u64 {
+    (frame as f64 * 1000. / fps.into().max(1.)).floor() as u64
 }
 pub fn chunk_count(t: &Timeline) -> u64 {
-    total_frames(t).div_ceil(t.canvas.fps as u64 * 2)
+    total_frames(t).div_ceil(t.canvas.fps.round() as u64 * 2)
 }
 pub fn chunk_hash(t: &Timeline, index: u64) -> anyhow::Result<String> {
-    let fps = t.canvas.fps as u64;
+    let fps = t.canvas.fps.round() as u64;
     anyhow::ensure!(fps > 0, "fps must be positive");
     let mut h = blake3::Hasher::new();
     h.update(SHADER_VERSION.as_bytes());

@@ -172,3 +172,10 @@ fn vfr_pts_normalization_and_render_sync() -> anyhow::Result<()> {
     assert!(decoder.decode_frame(&output, 3000, (160, 90)).is_ok());
     Ok(())
 }
+
+#[test]
+fn packet_pts_probe_does_not_mistake_b_frame_reordering_for_vfr()->anyhow::Result<()> {
+    let dir=tempfile::tempdir()?;let path=dir.path().join("bframes.mp4");
+    checked(ffmpeg().args(["-v","error","-f","lavfi","-i","testsrc2=s=160x90:r=30:d=2","-c:v","libx264","-bf","3","-threads","1"]).arg(&path).output()?)?;
+    let p=probe_media(&path)?;assert_eq!(p["isVfr"],false);assert!(p["vfrSampleFrames"].as_u64().unwrap()>30);Ok(())
+}
