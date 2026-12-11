@@ -5,7 +5,7 @@ use crate::{
     schema::{self, Timeline},
 };
 use base64::Engine as _;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::{
     io::{BufRead, Cursor, Write},
     path::{Path, PathBuf},
@@ -267,6 +267,11 @@ fn handle(
                 integer(&p, "minSilenceMs", 350)?,
             ),
             "render.start" => {
+                let crf = integer(&p, "crf", 18)?;
+                if !(12..=35).contains(&crf) {
+                    return Err(invalid("crf must be 12..35"));
+                }
+                engine.export_crf = crf as u8;
                 let t = timeline(&p, "timeline")?;
                 let path = Path::new(required_string(&p, "outputPath")?);
                 let dir = p

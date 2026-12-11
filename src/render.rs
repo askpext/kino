@@ -103,7 +103,23 @@ pub fn render(
         json!({"stage":"audio","chunksTotal":paths.len(),"chunksCached":cached,"chunksRendered":rendered}),
     );
     let audio_stats = audio::mix_to_wav(t, &mut engine.codec, &raw)?;
-    audio::normalize(&raw, &normalized, t.audio.target_lufs)?;
+    if t.audio.normalize_mix {
+        audio::normalize(&raw, &normalized, t.audio.target_lufs)?;
+    } else {
+        checked(
+            ffmpeg()
+                .args(["-y", "-v", "error", "-i"])
+                .arg(&raw)
+                .args([
+                    "-af",
+                    "alimiter=limit=0.95:level=false",
+                    "-c:a",
+                    "pcm_f32le",
+                ])
+                .arg(&normalized)
+                .output()?,
+        )?;
+    }
     let concat = work.path().join("concat.txt");
     let mut list = String::new();
     for path in &paths {
@@ -118,7 +134,7 @@ pub fn render(
     let final_temp = tempfile::Builder::new()
         .prefix(".kino-")
         .suffix(".mp4")
-        .tempfile_in(output.parent().unwrap())?;
+        .tempfile_in(cache_dir)?;
     checked(
         ffmpeg()
             .args(["-y", "-v", "error", "-f", "concat", "-safe", "0", "-i"])
@@ -156,7 +172,17 @@ pub fn render(
                 && s.iter().any(|v| v["codec_type"] == "audio")),
         "Rendered MP4 is missing a stream"
     );
-    final_temp.persist(&output).map_err(|e| e.error)?;
+    if let Err(e) = final_temp.persist(&output) {
+        // Cross-volume publication cannot rename. Copy the completed final file
+        // while keeping every intermediate in the selected cache.
+        if e.error.kind() == std::io::ErrorKind::CrossesDevices
+            || e.error.raw_os_error() == Some(17)
+        {
+            std::fs::copy(e.file.path(), &output)?;
+        } else {
+            return Err(e.error.into());
+        }
+    }
     let report = RenderReport {
         chunks_total: paths.len() as u64,
         chunks_cached: cached,
@@ -176,7 +202,7 @@ fn video_chunks(
     encoder: &str,
     progress: &mut impl FnMut(serde_json::Value),
 ) -> anyhow::Result<(Vec<PathBuf>, u64, u64)> {
-    let fps = t.canvas.fps as u64;
+    let fps = t.canvas.fps.round() as u64;
     let total = cache::total_frames(t);
     let count = cache::chunk_count(t);
     let mut paths = vec![];
@@ -187,9 +213,10 @@ fn video_chunks(
         let end = ((index + 1) * fps * 2).min(total);
         let key = blake3::hash(
             format!(
-                "{}:{encoder}:{}:h264-yuv420p-gop2-no-b-v1",
+                "{}:{encoder}:{}:h264-yuv420p-gop2-no-b-v2:crf={}",
                 cache::chunk_hash(t, index)?,
-                engine.font_key
+                engine.font_key,
+                engine.export_crf
             )
             .as_bytes(),
         )
@@ -204,12 +231,13 @@ fn video_chunks(
                 .prefix(".chunk-")
                 .suffix(".mp4")
                 .tempfile_in(dir)?;
-            let mut writer = FfmpegEncoder::new(
+            let mut writer = FfmpegEncoder::with_quality(
                 tmp.path(),
                 t.canvas.width,
                 t.canvas.height,
                 t.canvas.fps,
                 encoder,
+                engine.export_crf,
             )?;
             for frame in start..end {
                 let rgba =

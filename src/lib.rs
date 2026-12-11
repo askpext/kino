@@ -12,3 +12,5 @@ pub mod rpc;
 pub mod schema;
 pub mod svg;
 pub mod text;
+
+pub mod effects;

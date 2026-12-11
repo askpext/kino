@@ -45,6 +45,7 @@ fn ordering_speed_transition_and_validation() {
     std::fs::write(dir.path().join("asset"), b"test").unwrap();
     t.base_dir = dir.path().into();
     t.assets.push(Asset {
+        source_offset_ms:0,
         svg_markup: None,
         id: "a".into(),
         path: "asset".into(),
