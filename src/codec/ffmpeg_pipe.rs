@@ -10,8 +10,17 @@ use std::{
     sync::Arc,
 };
 pub fn ffmpeg() -> Command {
-    let mut c = Command::new("ffmpeg");
+    let mut c = command("ffmpeg");
     c.args(["-hide_banner", "-nostdin"]);
+    c
+}
+fn command(program: &str) -> Command {
+    let mut c = Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        c.creation_flags(0x08000000);
+    }
     c
 }
 pub fn checked(output: std::process::Output) -> Result<std::process::Output> {
@@ -23,7 +32,7 @@ pub fn checked(output: std::process::Output) -> Result<std::process::Output> {
     Ok(output)
 }
 pub fn probe_file(path: &Path) -> Result<Value> {
-    let o = Command::new("ffprobe")
+    let o = command("ffprobe")
         .args([
             "-v",
             "error",
@@ -45,7 +54,11 @@ pub fn probe_file(path: &Path) -> Result<Value> {
 pub fn fps(s: &str) -> f64 {
     let (a, b) = s.split_once('/').unwrap_or((s, "1"));
     let v = a.parse::<f64>().unwrap_or(0.0) / b.parse::<f64>().unwrap_or(1.0);
-    if v.is_finite() && v > 0.0 { v } else { 30.0 }
+    if v.is_finite() && v > 0.0 {
+        v
+    } else {
+        30.0
+    }
 }
 fn fingerprint(path: &Path) -> Result<String> {
     let path = std::fs::canonicalize(path)?;
@@ -70,7 +83,7 @@ pub fn probe_media(path: &Path) -> Result<Value> {
         let avg = fps(v["avg_frame_rate"].as_str().unwrap_or("0"));
         let nominal = fps(v["r_frame_rate"].as_str().unwrap_or("0"));
         is_vfr = (avg - nominal).abs() / nominal > 0.01;
-        let o = Command::new("ffprobe")
+        let o = command("ffprobe")
             .args([
                 "-v",
                 "error",
@@ -79,7 +92,7 @@ pub fn probe_media(path: &Path) -> Result<Value> {
                 "-read_intervals",
                 "%+8",
                 "-show_entries",
-                "frame=best_effort_timestamp_time",
+                "packet=pts_time",
                 "-of",
                 "json",
             ])
@@ -87,12 +100,16 @@ pub fn probe_media(path: &Path) -> Result<Value> {
             .output()?;
         if o.status.success() {
             let frames: Value = serde_json::from_slice(&o.stdout)?;
-            let times: Vec<f64> = frames["frames"]
+            let mut times: Vec<f64> = frames["packets"]
                 .as_array()
                 .into_iter()
                 .flatten()
-                .filter_map(|f| f["best_effort_timestamp_time"].as_str()?.parse().ok())
+                .filter_map(|f| f["pts_time"].as_str()?.parse().ok())
                 .collect();
+            // Packet PTS detects VFR without decoding eight seconds of 4K video.
+            // B-frames arrive in decode order, so compare sorted presentation times.
+            times.sort_by(f64::total_cmp);
+            times.dedup();
             samples = times.len();
             let deltas: Vec<_> = times
                 .windows(2)
@@ -141,6 +158,7 @@ pub struct FfmpegBackend {
     pub protected_scopes: std::collections::HashSet<String>,
     pub streaming_mode: bool,
     pub target_fps: Option<u32>,
+    pub target_exact_fps: Option<f64>,
 }
 impl FfmpegBackend {
     pub fn new() -> Self {
@@ -214,11 +232,24 @@ impl VideoDecoder for FfmpegBackend {
             .as_array()
             .and_then(|s| s.iter().find(|s| s["codec_type"] == "video"))
             .context("Asset has no video stream")?;
-        let sw = stream["width"].as_u64().context("Missing video width")? as u32;
-        let sh = stream["height"].as_u64().context("Missing video height")? as u32;
+        let mut sw = stream["width"].as_u64().context("Missing video width")? as u32;
+        let mut sh = stream["height"].as_u64().context("Missing video height")? as u32;
+        let rotation = stream["side_data_list"]
+            .as_array()
+            .and_then(|items| items.iter().find_map(|v| v["rotation"].as_f64()))
+            .or_else(|| {
+                stream["tags"]["rotate"]
+                    .as_str()
+                    .and_then(|v| v.parse::<f64>().ok())
+            })
+            .unwrap_or(0.);
+        if (rotation.round() as i64).rem_euclid(180) == 90 {
+            std::mem::swap(&mut sw, &mut sh);
+        }
         let is_vfr = probe["isVfr"] == true;
         let rate = if is_vfr {
-            self.target_fps.unwrap_or(30) as f64
+            self.target_exact_fps
+                .unwrap_or(self.target_fps.unwrap_or(30) as f64)
         } else {
             fps(stream["avg_frame_rate"].as_str().unwrap_or("30/1"))
         };
@@ -413,7 +444,24 @@ pub struct FfmpegEncoder {
     stderr: Option<std::thread::JoinHandle<Vec<u8>>>,
 }
 impl FfmpegEncoder {
-    pub fn new(path: &Path, width: u32, height: u32, fps: u32, encoder: &str) -> Result<Self> {
+    pub fn new(
+        path: &Path,
+        width: u32,
+        height: u32,
+        fps: impl Into<f64>,
+        encoder: &str,
+    ) -> Result<Self> {
+        Self::with_quality(path, width, height, fps, encoder, 18)
+    }
+    pub fn with_quality(
+        path: &Path,
+        width: u32,
+        height: u32,
+        fps: impl Into<f64>,
+        encoder: &str,
+        crf: u8,
+    ) -> Result<Self> {
+        let fps = fps.into();
         anyhow::ensure!(
             width % 2 == 0 && height % 2 == 0,
             "H.264 exports require even canvas dimensions"
@@ -439,16 +487,37 @@ impl FfmpegEncoder {
             "-pix_fmt",
             "yuv420p",
             "-g",
-            &(fps * 2).to_string(),
+            &(fps.round() as u32 * 2).to_string(),
             "-bf",
             "0",
             "-threads",
             "2",
         ]);
         if encoder == "libx264" {
-            c.args(["-preset", "veryfast", "-crf", "18", "-sc_threshold", "0"]);
+            c.args([
+                "-preset",
+                "veryfast",
+                "-crf",
+                &crf.to_string(),
+                "-sc_threshold",
+                "0",
+            ]);
         } else if encoder == "h264_nvenc" {
-            c.args(["-preset", "p4", "-cq", "20"]);
+            c.args(["-preset", "p4", "-cq", &crf.to_string()]);
+        }
+        if encoder != "libx264" && encoder != "h264_nvenc" {
+            let bitrate = (width as f64
+                * height as f64
+                * fps
+                * if crf <= 18 {
+                    0.12
+                } else if crf <= 22 {
+                    0.08
+                } else {
+                    0.04
+                })
+            .round() as u64;
+            c.args(["-b:v", &bitrate.to_string()]);
         }
         let mut child = c
             .arg(path)
